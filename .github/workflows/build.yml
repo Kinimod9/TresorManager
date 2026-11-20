@@ -1,0 +1,24 @@
+name: Build TresorManager
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build TresorManager via build.ps1
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Upload TresorManager Executable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TresorManager-Windows-x64
+          path: dist/TresorManager.exe

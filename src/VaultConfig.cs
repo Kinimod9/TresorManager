@@ -1,0 +1,331 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+namespace TresorManager
+{
+    public class VaultEntry
+    {
+        public string Name { get; set; }
+        public string VaultPath { get; set; }
+        public string ShortcutPath { get; set; }
+
+        public string WorkFolderPath
+        {
+            get
+            {
+                string stem = Path.GetFileNameWithoutExtension(VaultPath);
+                return Path.Combine(VaultConfig.WorkRootDir, stem);
+            }
+        }
+    }
+
+    public class VaultConfig
+    {
+        public static string CoreRoot
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".tresor-core"
+                );
+            }
+        }
+
+        public static string VaultsDir
+        {
+            get { return Path.Combine(CoreRoot, "vaults"); }
+        }
+
+        public static string WorkRootDir
+        {
+            get { return Path.Combine(CoreRoot, "work"); }
+        }
+
+        public static string IconPath
+        {
+            get { return Path.Combine(CoreRoot, "vault-icon.ico"); }
+        }
+
+        public static string CoreExePath
+        {
+            get { return Path.Combine(CoreRoot, "TresorManager.exe"); }
+        }
+
+        public List<VaultEntry> Vaults { get; set; }
+
+        public VaultConfig()
+        {
+            Vaults = new List<VaultEntry>();
+        }
+
+        public static void EnsureCoreDirectories()
+        {
+            Directory.CreateDirectory(CoreRoot);
+            Directory.CreateDirectory(VaultsDir);
+            Directory.CreateDirectory(WorkRootDir);
+
+            try
+            {
+                var di = new DirectoryInfo(CoreRoot);
+                if ((di.Attributes & FileAttributes.Hidden) == 0)
+                {
+                    di.Attributes |= FileAttributes.Hidden;
+                }
+            }
+            catch { }
+
+            try
+            {
+                string currentExe = Application.ExecutablePath;
+                if (!string.IsNullOrEmpty(currentExe) &&
+                    File.Exists(currentExe) &&
+                    !string.Equals(Path.GetFullPath(currentExe), Path.GetFullPath(CoreExePath), StringComparison.OrdinalIgnoreCase))
+                {
+                    bool shouldCopy = !File.Exists(CoreExePath) ||
+                                      File.GetLastWriteTimeUtc(currentExe) > File.GetLastWriteTimeUtc(CoreExePath);
+                    if (shouldCopy)
+                    {
+                        File.Copy(currentExe, CoreExePath, true);
+                    }
+
+                    string siblingIco = Path.Combine(Path.GetDirectoryName(currentExe), "vault-icon.ico");
+                    if (File.Exists(siblingIco) && !File.Exists(IconPath))
+                    {
+                        File.Copy(siblingIco, IconPath, true);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static string GetConfigPath()
+        {
+            return Path.Combine(CoreRoot, "tresore.json");
+        }
+
+        public static VaultConfig Load()
+        {
+            EnsureCoreDirectories();
+            var cfg = new VaultConfig();
+            string path = GetConfigPath();
+
+            if (File.Exists(path))
+            {
+                try
+                {
+                    string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                    string curName = null;
+                    string curVaultPath = null;
+                    string curShortcutPath = "";
+                    foreach (string raw in lines)
+                    {
+                        string line = raw.Trim().TrimEnd(',');
+                        if (line == "}")
+                        {
+                            if (!string.IsNullOrEmpty(curVaultPath))
+                            {
+                                cfg.AddOrUpdate(
+                                    string.IsNullOrEmpty(curName) ? Path.GetFileNameWithoutExtension(curVaultPath) : curName,
+                                    curVaultPath,
+                                    curShortcutPath
+                                );
+                            }
+                            curName = null;
+                            curVaultPath = null;
+                            curShortcutPath = "";
+                        }
+                        else if (line.StartsWith("\"Name\""))
+                        {
+                            curName = ExtractValue(line);
+                        }
+                        else if (line.StartsWith("\"VaultPath\""))
+                        {
+                            curVaultPath = ExtractValue(line);
+                        }
+                        else if (line.StartsWith("\"ShortcutPath\""))
+                        {
+                            curShortcutPath = ExtractValue(line);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            DiscoverInDir(cfg, VaultsDir);
+            cfg.Save();
+            return cfg;
+        }
+
+        private static void DiscoverInDir(VaultConfig cfg, string dir)
+        {
+            if (!Directory.Exists(dir)) return;
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*.vault"))
+                {
+                    cfg.AddOrUpdate(Path.GetFileNameWithoutExtension(f), f, null);
+                }
+            }
+            catch { }
+        }
+
+        public VaultEntry FindByName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            foreach (var v in Vaults)
+            {
+                if (string.Equals(v.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return v;
+                }
+            }
+            return null;
+        }
+
+        public VaultEntry AddOrUpdate(string name, string vaultPath, string shortcutPath)
+        {
+            string full = Path.GetFullPath(vaultPath);
+            foreach (var v in Vaults)
+            {
+                if (string.Equals(Path.GetFullPath(v.VaultPath), full, StringComparison.OrdinalIgnoreCase))
+                {
+                    v.Name = name;
+                    if (shortcutPath != null) v.ShortcutPath = shortcutPath;
+                    return v;
+                }
+            }
+            var entry = new VaultEntry
+            {
+                Name = name,
+                VaultPath = full,
+                ShortcutPath = shortcutPath ?? ""
+            };
+            Vaults.Add(entry);
+            return entry;
+        }
+
+        public string CreateVaultShortcut(VaultEntry entry, string targetFolder)
+        {
+            if (entry == null) throw new ArgumentNullException("entry");
+            if (string.IsNullOrWhiteSpace(targetFolder)) throw new ArgumentNullException("targetFolder");
+
+            string safeName = SanitizeFileName(entry.Name);
+            string lnkPath = Path.Combine(targetFolder, safeName + ".lnk");
+            return CreateVaultShortcutAtPath(entry, lnkPath);
+        }
+
+        public string CreateVaultShortcutAtPath(VaultEntry entry, string lnkPath)
+        {
+            if (entry == null) throw new ArgumentNullException("entry");
+            if (string.IsNullOrWhiteSpace(lnkPath)) throw new ArgumentNullException("lnkPath");
+
+            if (!lnkPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                lnkPath += ".lnk";
+            }
+
+            EnsureCoreDirectories();
+            string targetFolder = Path.GetDirectoryName(lnkPath);
+            if (!string.IsNullOrEmpty(targetFolder) && !Directory.Exists(targetFolder))
+            {
+                Directory.CreateDirectory(targetFolder);
+            }
+
+            string targetExe = File.Exists(CoreExePath) ? CoreExePath : Application.ExecutablePath;
+            string iconLoc = (File.Exists(IconPath) ? IconPath : Application.ExecutablePath) + ",0";
+
+            Type wshType = Type.GetTypeFromProgID("WScript.Shell");
+            if (wshType == null)
+            {
+                throw new InvalidOperationException("WScript.Shell COM-Objekt nicht verfügbar.");
+            }
+
+            object wsh = null;
+            try
+            {
+                wsh = Activator.CreateInstance(wshType);
+                dynamic dynWsh = wsh;
+                dynamic sc = dynWsh.CreateShortcut(lnkPath);
+                sc.TargetPath = targetExe;
+                sc.Arguments = "--vault \"" + entry.Name.Replace("\"", "") + "\"";
+                sc.WorkingDirectory = CoreRoot;
+                sc.IconLocation = iconLoc;
+                sc.Description = "Passwortgeschützter Ordner: " + entry.Name;
+                sc.Save();
+            }
+            finally
+            {
+                if (wsh != null && System.Runtime.InteropServices.Marshal.IsComObject(wsh))
+                {
+                    System.Runtime.InteropServices.Marshal.ReleaseComObject(wsh);
+                }
+            }
+
+            entry.ShortcutPath = lnkPath;
+            Save();
+            return lnkPath;
+        }
+
+        public void Remove(VaultEntry entry)
+        {
+            Vaults.Remove(entry);
+        }
+
+        public void Save()
+        {
+            try
+            {
+                EnsureCoreDirectories();
+                var sb = new StringBuilder();
+                sb.AppendLine("{");
+                sb.AppendLine("  \"Vaults\": [");
+                for (int i = 0; i < Vaults.Count; i++)
+                {
+                    var v = Vaults[i];
+                    string comma = (i < Vaults.Count - 1) ? "," : "";
+                    sb.AppendLine("    {");
+                    sb.AppendLine("      \"Name\": \"" + EscapeJson(v.Name) + "\",");
+                    sb.AppendLine("      \"VaultPath\": \"" + EscapeJson(v.VaultPath) + "\",");
+                    sb.AppendLine("      \"ShortcutPath\": \"" + EscapeJson(v.ShortcutPath ?? "") + "\"");
+                    sb.AppendLine("    }" + comma);
+                }
+                sb.AppendLine("  ]");
+                sb.AppendLine("}");
+                File.WriteAllText(GetConfigPath(), sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "Tresor";
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                name = name.Replace(c, '_');
+            }
+            return name.Trim();
+        }
+
+        private static string ExtractValue(string line)
+        {
+            int idx = line.IndexOf(':');
+            if (idx < 0) return "";
+            string v = line.Substring(idx + 1).Trim();
+            if (v.StartsWith("\"") && v.EndsWith("\"") && v.Length >= 2)
+            {
+                v = v.Substring(1, v.Length - 2);
+            }
+            return v.Replace("\\\"", "\"").Replace("\\\\", "\\");
+        }
+
+        private static string EscapeJson(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+    }
+}

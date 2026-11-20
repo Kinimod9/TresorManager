@@ -1,0 +1,19 @@
+# Build artifacts
+bin/
+obj/
+dist/
+*.pdb
+*.user
+*.suo
+
+# Vault runtime data (never commit encrypted vaults, work directories, shortcuts, or local config)
+*.vault
+*.lnk
+tresore.json
+vaults/
+work/
+
+# IDE folders
+.vs/
+.vscode/
+.idea/
