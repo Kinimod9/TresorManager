@@ -615,6 +615,7 @@ namespace TresorManager
 
                 if (secureShred)
                 {
+                    // Zero-fill plaintext data cleanly before deleting (up to 64 MB full wipe; 32 MB head+tail for huge files)
                     const long maxFullWipe = 64L * 1024L * 1024L;
                     const long edgeWipe = 32L * 1024L * 1024L;
                     try
@@ -624,18 +625,15 @@ namespace TresorManager
                             long len = fs.Length;
                             if (len > 0)
                             {
-                                byte[] noise = new byte[BufferSize];
-                                using (var rng = RandomNumberGenerator.Create())
+                                byte[] zeros = new byte[BufferSize];
+                                if (len <= maxFullWipe)
                                 {
-                                    if (len <= maxFullWipe)
-                                    {
-                                        OverwriteRange(fs, 0, len, noise, rng);
-                                    }
-                                    else
-                                    {
-                                        OverwriteRange(fs, 0, edgeWipe, noise, rng);
-                                        OverwriteRange(fs, len - edgeWipe, edgeWipe, noise, rng);
-                                    }
+                                    OverwriteRangeWithZeros(fs, 0, len, zeros);
+                                }
+                                else
+                                {
+                                    OverwriteRangeWithZeros(fs, 0, edgeWipe, zeros);
+                                    OverwriteRangeWithZeros(fs, len - edgeWipe, edgeWipe, zeros);
                                 }
                                 fs.Flush(true);
                                 fs.SetLength(0);
@@ -646,36 +644,19 @@ namespace TresorManager
                     catch { }
                 }
 
-                string targetToDelete = path;
-                if (secureShred)
-                {
-                    try
-                    {
-                        string dir = Path.GetDirectoryName(path);
-                        if (!string.IsNullOrEmpty(dir))
-                        {
-                            string obfPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
-                            File.Move(path, obfPath);
-                            targetToDelete = obfPath;
-                        }
-                    }
-                    catch { }
-                }
-
-                File.Delete(targetToDelete);
+                File.Delete(path);
             }
             catch { }
         }
 
-        private static void OverwriteRange(FileStream fs, long offset, long length, byte[] buffer, RandomNumberGenerator rng)
+        private static void OverwriteRangeWithZeros(FileStream fs, long offset, long length, byte[] zeroBuffer)
         {
             fs.Seek(offset, SeekOrigin.Begin);
             long remaining = length;
             while (remaining > 0)
             {
-                int chunk = (int)Math.Min(buffer.Length, remaining);
-                rng.GetBytes(buffer);
-                fs.Write(buffer, 0, chunk);
+                int chunk = (int)Math.Min(zeroBuffer.Length, remaining);
+                fs.Write(zeroBuffer, 0, chunk);
                 remaining -= chunk;
             }
         }

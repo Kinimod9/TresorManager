@@ -1224,9 +1224,16 @@ namespace TresorManager
                             VaultCrypto.TryDeleteDirectoryWithRetries(workDir, shred);
                             if (deleteSource)
                             {
-                                VaultLockHelper.CloseExplorerFolderWindows(sourceFolder);
-                                VaultLockHelper.CloseLockingViewerApps(sourceFolder);
-                                if (!VaultCrypto.TryDeleteDirectoryWithRetries(sourceFolder, shred))
+                                try
+                                {
+                                    VaultLockHelper.CloseExplorerFolderWindows(sourceFolder);
+                                    VaultLockHelper.CloseLockingViewerApps(sourceFolder);
+                                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(
+                                        sourceFolder,
+                                        Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                                        Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                                }
+                                catch
                                 {
                                     sourceDeleteFailed = true;
                                 }

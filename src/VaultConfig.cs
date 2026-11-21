@@ -307,14 +307,15 @@ namespace TresorManager
             }
 
             string targetExe = File.Exists(CoreExePath) ? CoreExePath : Application.ExecutablePath;
-            string iconLoc = (File.Exists(IconPath) ? IconPath : targetExe) + ",0";
+            string iconPath = File.Exists(IconPath) ? IconPath : targetExe;
 
-            CreateShortcutInternal(
+            ShellLinkHelper.CreateShortcut(
                 lnkPath,
                 targetExe,
                 "--vault \"" + entry.Name.Replace("\"", "") + "\"",
                 CoreRoot,
-                iconLoc,
+                iconPath,
+                0,
                 "Passwortgeschützter Ordner: " + entry.Name
             );
 
@@ -329,47 +330,18 @@ namespace TresorManager
             string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
             string lnkPath = Path.Combine(programsDir, "Tresor Manager.lnk");
             string targetExe = File.Exists(CoreExePath) ? CoreExePath : Application.ExecutablePath;
-            string iconLoc = (File.Exists(IconPath) ? IconPath : targetExe) + ",0";
+            string iconPath = File.Exists(IconPath) ? IconPath : targetExe;
 
-            CreateShortcutInternal(
+            ShellLinkHelper.CreateShortcut(
                 lnkPath,
                 targetExe,
                 "",
                 CoreRoot,
-                iconLoc,
+                iconPath,
+                0,
                 "Tresor Manager – Passwortgeschützte Ordner (AES-256)"
             );
             return lnkPath;
-        }
-
-        private static void CreateShortcutInternal(string lnkPath, string targetExe, string arguments, string workingDir, string iconLoc, string description)
-        {
-            Type wshType = Type.GetTypeFromProgID("WScript.Shell");
-            if (wshType == null)
-            {
-                throw new InvalidOperationException("WScript.Shell COM-Objekt nicht verfügbar.");
-            }
-
-            object wsh = null;
-            object scObj = null;
-            try
-            {
-                wsh = Activator.CreateInstance(wshType);
-                dynamic dynWsh = wsh;
-                scObj = dynWsh.CreateShortcut(lnkPath);
-                dynamic sc = scObj;
-                sc.TargetPath = targetExe;
-                sc.Arguments = arguments;
-                sc.WorkingDirectory = workingDir;
-                sc.IconLocation = iconLoc;
-                sc.Description = description;
-                sc.Save();
-            }
-            finally
-            {
-                if (scObj != null && Marshal.IsComObject(scObj)) Marshal.ReleaseComObject(scObj);
-                if (wsh != null && Marshal.IsComObject(wsh)) Marshal.ReleaseComObject(wsh);
-            }
         }
 
         public void Remove(VaultEntry entry)

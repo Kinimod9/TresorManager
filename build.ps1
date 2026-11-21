@@ -17,6 +17,7 @@ if (-not (Test-Path $csc)) {
 
 $outExe = Join-Path $distDir "TresorManager.exe"
 $icoPath = Join-Path $root "vault-icon.ico"
+$manifestPath = Join-Path $root "app.manifest"
 $sources = Get-ChildItem -Path (Join-Path $root "src") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName }
 
 $args = @(
@@ -29,10 +30,14 @@ $args = @(
     "/r:System.IO.Compression.dll",
     "/r:System.IO.Compression.FileSystem.dll",
     "/r:System.Security.dll",
+    "/r:Microsoft.VisualBasic.dll",
     "/r:Microsoft.CSharp.dll"
 )
 if (Test-Path $icoPath) {
     $args += "/win32icon:$icoPath"
+}
+if (Test-Path $manifestPath) {
+    $args += "/win32manifest:$manifestPath"
 }
 $args += $sources
 

@@ -743,7 +743,7 @@ namespace TresorManager
 
             _chkDeleteSource = new CheckBox
             {
-                Text = "Originalordner nach erfolgreichem Verschlüsseln sicher löschen (Shredding)",
+                Text = "Originalordner nach erfolgreichem Verschlüsseln in den Papierkorb verschieben",
                 Font = new Font("Segoe UI", 8.6F, FontStyle.Regular),
                 ForeColor = UiTheme.TextMuted,
                 Location = new Point(22, 218),

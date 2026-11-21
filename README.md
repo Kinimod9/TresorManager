@@ -45,15 +45,15 @@ Ready to run — no third-party dependencies or administrator rights required.
 - **🔒 Streaming AES-256-CBC + HMAC-SHA256 Encryption (`K9VT1`):**  
   Derives independent 256-bit encryption and MAC keys using **PBKDF2-HMAC-SHA256** (`300,000` iterations, 16-byte random salt, 16-byte random IV). Streams encryption, decryption, and constant-time HMAC verification in 64 KB chunks for low memory usage even on large vaults, with atomic file replacement (`File.Replace`) and Zip-Slip extraction protection.
 - **🕵️ Hidden Core Storage & Privacy Hardening (`%USERPROFILE%\.tresor-core`):**  
-  Encrypted `.vault` containers, temporary working folders, and configuration reside inside a hidden core folder (`FileAttributes.Hidden | FileAttributes.NotContentIndexed` to block Windows Search indexing). Upon locking, decrypted working files and temporary archives are overwritten with random bytes and obfuscated before deletion, and matching Windows `Recent` shortcut traces as well as Microsoft Office MRU entries (Word/Excel/PowerPoint) are automatically cleaned up.
+  Encrypted `.vault` containers, temporary working folders, and configuration reside inside a hidden core folder (`FileAttributes.Hidden | FileAttributes.NotContentIndexed` to block Windows Search indexing). Upon locking, decrypted working files and temporary archives are zero-filled before deletion, and matching Windows `Recent` shortcut traces as well as Microsoft Office MRU entries (Word/Excel/PowerPoint) are automatically cleaned up.
 - **🔗 Custom Shortcuts Anywhere (`--vault "<Name>"`):**  
-  Place a normal Windows shortcut (`<Name>.lnk` with custom padlock-folder icon) on your Desktop, in `Documents`, `Pictures`, or any folder using the native Windows 10/11 Explorer folder picker (`IFileOpenDialog`).
+  Place a normal Windows shortcut (`<Name>.lnk` with custom padlock-folder icon, created natively via `IShellLinkW`) on your Desktop, in `Documents`, `Pictures`, or any folder using the native Windows 10/11 Explorer folder picker (`IFileOpenDialog`).
 - **🪟 Automatic Lock on Explorer Close, `Win+L`, Standby, Idle & Shutdown:**  
   Double-clicking a vault shortcut prompts for your password, unlocks the folder, opens it in Windows Explorer, and displays a System Tray indicator with completion notifications. Closing Explorer, locking Windows (`Win+L`), entering Standby/Sleep, reaching the configurable inactivity timeout, or shutting down Windows automatically re-encrypts and locks all open vaults.
 - **🧠 DPAPI In-Memory Session Protection:**  
   While a vault is unlocked, the session password is encrypted in RAM using Windows DPAPI (`ProtectedData`, `DataProtectionScope.CurrentUser`) instead of remaining as a plaintext string.
 - **📁 Convert Existing Folders & Drag & Drop:**  
-  Drag any folder directly onto the window (or pick it in *Neuer Tresor*) to encrypt its entire contents into a new vault — with optional secure shredding of the source folder. Dragging a `.vault` file imports it immediately.
+  Drag any folder directly onto the window (or pick it in *Neuer Tresor*) to encrypt its entire contents into a new vault — with an optional toggle to move the original folder safely to the Windows Recycle Bin. Dragging a `.vault` file imports it immediately.
 - **🖼️ Automatic Viewer Release (`rstrtmgr.dll`):**  
   Uses the native **Windows Restart Manager API** (`RmRegisterResources` / `RmGetList`) to gracefully close image/document viewers (e.g., Windows Photos, Media Player, VLC, Paint) that still hold open file handles inside the vault when locking.
 - **💾 Encrypted Backup Export & Import + Settings (`⚙`):**  
@@ -96,6 +96,15 @@ cd TresorManager
 
 ---
 
+## 🛡️ Windows SmartScreen & Verification
+
+Because `TresorManager.exe` is an independent open-source release without a commercial code-signing certificate, **Windows SmartScreen** may initially display an *"Unknown publisher"* prompt on first run (*More info → Run anyway*).
+
+- The full C# source code is open and readable in [`src/`](src/) — you can inspect every line and compile your own executable locally in ~1 second via `.\build.ps1`.
+- Every release ships with a `SHA256SUMS.txt` file and is also built automatically via [GitHub Actions](.github/workflows/build.yml).
+
+---
+
 ## 📂 Project Structure
 
 ```text
@@ -103,12 +112,15 @@ TresorManager/
 ├── .github/workflows/
 │   └── build.yml             # GitHub Actions CI workflow (builds dist/TresorManager.exe)
 ├── src/
+│   ├── AssemblyInfo.cs       # Assembly & PE version metadata
 │   ├── Program.cs            # Entry point (single-instance GUI & --vault "<Name>" tray watcher)
-│   ├── MainForm.cs           # Modern High-DPI vault manager UI, backup export/import & async ops
-│   ├── ModernDialogs.cs      # Styled Password (strength + Caps Lock), New Vault, Rename & IFileOpenDialog
-│   ├── VaultConfig.cs        # Hidden .tresor-core directory, name validation & WScript.Shell shortcuts
-│   ├── VaultCrypto.cs        # Streaming PBKDF2-SHA256 (300k), AES-256-CBC, HMAC-SHA256 & atomic replace
-│   └── VaultLockHelper.cs    # Windows Restart Manager (rstrtmgr.dll), Explorer monitor & window focus
+│   ├── MainForm.cs           # Modern High-DPI vault manager UI, drag-drop, sorting & async ops
+│   ├── ModernDialogs.cs      # Styled Password (strength + Caps Lock), New Vault, Settings & Rename
+│   ├── ShellLinkHelper.cs    # Native IShellLinkW / IPersistFile shortcut helper (no WScript.Shell)
+│   ├── VaultConfig.cs        # Hidden .tresor-core directory, settings & shortcut management
+│   ├── VaultCrypto.cs        # Streaming PBKDF2-SHA256 (300k), AES-256-CBC, HMAC-SHA256 & DPAPI
+│   └── VaultLockHelper.cs    # Restart Manager (rstrtmgr.dll), Explorer monitor & MRU cleanup
+├── app.manifest              # Windows 10/11 asInvoker & PerMonitorV2 DPI manifest
 ├── build.ps1                 # Zero-dependency build script using Windows built-in csc.exe
 ├── vault-icon.ico            # Multi-resolution application & vault shortcut icon
 └── LICENSE                   # MIT License
