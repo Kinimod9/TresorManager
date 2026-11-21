@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32;
 
 namespace TresorManager
 {
@@ -360,9 +361,87 @@ namespace TresorManager
                 {
                     ReleaseCom(wsh);
                 }
+
+                removed += CleanOfficeMruTraces(matchPrefix);
             }
             catch { }
             return removed;
+        }
+
+        public static int CleanOfficeMruTraces(string pathPrefixToMatch = null)
+        {
+            int removed = 0;
+            try
+            {
+                string matchPrefix = string.IsNullOrWhiteSpace(pathPrefixToMatch)
+                    ? VaultConfig.CoreRoot
+                    : pathPrefixToMatch;
+                matchPrefix = Path.GetFullPath(matchPrefix).TrimEnd('\\');
+
+                using (var officeKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office", false))
+                {
+                    if (officeKey == null) return 0;
+                    string[] apps = new[] { "Word", "Excel", "PowerPoint" };
+                    string[] mruFolders = new[] { "File MRU", "Place MRU" };
+
+                    foreach (string ver in officeKey.GetSubKeyNames())
+                    {
+                        foreach (string app in apps)
+                        {
+                            string appBase = @"Software\Microsoft\Office\" + ver + @"\" + app;
+
+                            foreach (string mru in mruFolders)
+                            {
+                                removed += DeleteMatchingMruValues(appBase + @"\" + mru, matchPrefix);
+                            }
+
+                            string userMruBase = appBase + @"\User MRU";
+                            using (var userMruKey = Registry.CurrentUser.OpenSubKey(userMruBase, false))
+                            {
+                                if (userMruKey == null) continue;
+                                foreach (string profile in userMruKey.GetSubKeyNames())
+                                {
+                                    foreach (string mru in mruFolders)
+                                    {
+                                        removed += DeleteMatchingMruValues(userMruBase + @"\" + profile + @"\" + mru, matchPrefix);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return removed;
+        }
+
+        private static int DeleteMatchingMruValues(string subKeyPath, string matchPrefix)
+        {
+            int count = 0;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(subKeyPath, true))
+                {
+                    if (key == null) return 0;
+                    foreach (string valName in key.GetValueNames())
+                    {
+                        object val = key.GetValue(valName);
+                        string s = val as string;
+                        if (!string.IsNullOrEmpty(s) &&
+                            s.IndexOf(matchPrefix, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            try
+                            {
+                                key.DeleteValue(valName, false);
+                                count++;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return count;
         }
 
         private static void ReleaseCom(object obj)
