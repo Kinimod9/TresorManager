@@ -299,6 +299,72 @@ namespace TresorManager
             return false;
         }
 
+        public static int CleanWindowsRecentTraces(string pathPrefixToMatch = null)
+        {
+            int removed = 0;
+            try
+            {
+                string recentDir = Environment.GetFolderPath(Environment.SpecialFolder.Recent);
+                if (string.IsNullOrEmpty(recentDir) || !Directory.Exists(recentDir)) return 0;
+
+                string matchPrefix = string.IsNullOrWhiteSpace(pathPrefixToMatch)
+                    ? VaultConfig.CoreRoot
+                    : pathPrefixToMatch;
+                matchPrefix = Path.GetFullPath(matchPrefix).TrimEnd('\\');
+
+                Type wshType = Type.GetTypeFromProgID("WScript.Shell");
+                if (wshType == null) return 0;
+
+                object wsh = null;
+                try
+                {
+                    wsh = Activator.CreateInstance(wshType);
+                    dynamic dynWsh = wsh;
+
+                    foreach (string lnk in Directory.GetFiles(recentDir, "*.lnk"))
+                    {
+                        object scObj = null;
+                        bool shouldDelete = false;
+                        try
+                        {
+                            scObj = dynWsh.CreateShortcut(lnk);
+                            string target = (string)((dynamic)scObj).TargetPath;
+                            if (!string.IsNullOrEmpty(target))
+                            {
+                                string normTarget = target.TrimEnd('\\');
+                                if (normTarget.Equals(matchPrefix, StringComparison.OrdinalIgnoreCase) ||
+                                    normTarget.StartsWith(matchPrefix + "\\", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    shouldDelete = true;
+                                }
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            ReleaseCom(scObj);
+                        }
+
+                        if (shouldDelete)
+                        {
+                            try
+                            {
+                                File.Delete(lnk);
+                                removed++;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                finally
+                {
+                    ReleaseCom(wsh);
+                }
+            }
+            catch { }
+            return removed;
+        }
+
         private static void ReleaseCom(object obj)
         {
             try

@@ -44,8 +44,8 @@ Ready to run — no third-party dependencies or administrator rights required.
 
 - **🔒 Streaming AES-256-CBC + HMAC-SHA256 Encryption (`K9VT1`):**  
   Derives independent 256-bit encryption and MAC keys using **PBKDF2-HMAC-SHA256** (`300,000` iterations, 16-byte random salt, 16-byte random IV). Streams encryption, decryption, and constant-time HMAC verification in 64 KB chunks for low memory usage even on large vaults, with atomic file replacement (`File.Replace`) and Zip-Slip extraction protection.
-- **🕵️ Hidden Core Storage (`%USERPROFILE%\.tresor-core`):**  
-  Encrypted `.vault` containers, temporary working folders, and configuration reside inside a hidden core folder (`%USERPROFILE%\.tresor-core`), keeping your visible directories completely clean.
+- **🕵️ Hidden Core Storage & Privacy Hardening (`%USERPROFILE%\.tresor-core`):**  
+  Encrypted `.vault` containers, temporary working folders, and configuration reside inside a hidden core folder (`FileAttributes.Hidden | FileAttributes.NotContentIndexed` to block Windows Search indexing). Upon locking, decrypted working files and temporary archives are overwritten with random bytes and obfuscated before deletion, and matching Windows `Recent` shortcut traces are automatically cleaned up.
 - **🔗 Custom Shortcuts Anywhere (`--vault "<Name>"`):**  
   Place a normal Windows shortcut (`<Name>.lnk` with custom padlock-folder icon) on your Desktop, in `Documents`, `Pictures`, or any folder using the native Windows 10/11 Explorer folder picker (`IFileOpenDialog`).
 - **🪟 Automatic Lock on Explorer Close & Windows Shutdown:**  

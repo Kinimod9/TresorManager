@@ -826,7 +826,9 @@ namespace TresorManager
                 {
                     VaultLockHelper.CloseLockingViewerApps(v.WorkFolderPath);
                     VaultCrypto.LockFolder(v.WorkFolderPath, v.VaultPath, pw);
-                    return VaultCrypto.TryDeleteDirectoryWithRetries(v.WorkFolderPath);
+                    bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(v.WorkFolderPath);
+                    VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                    return delOk;
                 });
 
                 if (!deleted)
@@ -881,6 +883,7 @@ namespace TresorManager
                         VaultLockHelper.CloseLockingViewerApps(s.Entry.WorkFolderPath);
                         VaultCrypto.LockFolder(s.Entry.WorkFolderPath, s.Entry.VaultPath, s.Password);
                         VaultCrypto.TryDeleteDirectoryWithRetries(s.Entry.WorkFolderPath);
+                        VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                     }
                 }
                 catch { }

@@ -103,7 +103,9 @@ namespace TresorManager
                 {
                     VaultLockHelper.CloseLockingViewerApps(_entry.WorkFolderPath);
                     VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, _password);
-                    return VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
+                    bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
+                    VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                    return delOk;
                 });
 
                 if (!deleted)
@@ -137,6 +139,7 @@ namespace TresorManager
                     VaultLockHelper.CloseLockingViewerApps(_entry.WorkFolderPath);
                     VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, _password);
                     VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
+                    VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                 }
             }
             catch { }
@@ -270,7 +273,9 @@ namespace TresorManager
                     {
                         VaultLockHelper.CloseLockingViewerApps(entry.WorkFolderPath);
                         VaultCrypto.LockFolder(entry.WorkFolderPath, entry.VaultPath, lockPw);
-                        if (!VaultCrypto.TryDeleteDirectoryWithRetries(entry.WorkFolderPath))
+                        bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(entry.WorkFolderPath);
+                        VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                        if (!delOk)
                         {
                             MessageBox.Show(
                                 "Der Tresor '" + entry.Name + "' wurde gespeichert, aber eine Datei ist noch geöffnet/blockiert.\nBitte schließe das Programm und starte erneut.",

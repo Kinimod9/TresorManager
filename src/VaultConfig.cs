@@ -82,15 +82,9 @@ namespace TresorManager
             Directory.CreateDirectory(VaultsDir);
             Directory.CreateDirectory(WorkRootDir);
 
-            try
-            {
-                var di = new DirectoryInfo(CoreRoot);
-                if ((di.Attributes & FileAttributes.Hidden) == 0)
-                {
-                    di.Attributes |= FileAttributes.Hidden;
-                }
-            }
-            catch { }
+            ApplyHiddenAndNoIndex(CoreRoot, true);
+            ApplyHiddenAndNoIndex(VaultsDir, false);
+            ApplyHiddenAndNoIndex(WorkRootDir, false);
 
             try
             {
@@ -111,6 +105,22 @@ namespace TresorManager
                     {
                         File.Copy(siblingIco, IconPath, true);
                     }
+                }
+            }
+            catch { }
+        }
+
+        public static void ApplyHiddenAndNoIndex(string dirPath, bool setHidden)
+        {
+            try
+            {
+                if (!Directory.Exists(dirPath)) return;
+                var di = new DirectoryInfo(dirPath);
+                FileAttributes attrs = di.Attributes | FileAttributes.NotContentIndexed;
+                if (setHidden) attrs |= FileAttributes.Hidden;
+                if (di.Attributes != attrs)
+                {
+                    di.Attributes = attrs;
                 }
             }
             catch { }

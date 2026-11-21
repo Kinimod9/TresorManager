@@ -101,7 +101,9 @@ namespace TresorManager
                 {
                     Directory.CreateDirectory(folderPath);
                 }
+                VaultConfig.ApplyHiddenAndNoIndex(folderPath, false);
                 ExtractZipSafely(tempZip, folderPath);
+                MarkNoIndexRecursive(folderPath);
             }
             catch
             {
@@ -400,6 +402,7 @@ namespace TresorManager
                 {
                     if (!Directory.Exists(dirPath)) return true;
                     NormalizeAttributes(dirPath);
+                    ShredFilesInDirectory(dirPath);
                     Directory.Delete(dirPath, true);
                     return true;
                 }
@@ -409,6 +412,49 @@ namespace TresorManager
                 }
             }
             return !Directory.Exists(dirPath);
+        }
+
+        private static void MarkNoIndexRecursive(string dirPath)
+        {
+            try
+            {
+                VaultConfig.ApplyHiddenAndNoIndex(dirPath, false);
+                foreach (string d in Directory.GetDirectories(dirPath, "*", SearchOption.AllDirectories))
+                {
+                    VaultConfig.ApplyHiddenAndNoIndex(d, false);
+                }
+                foreach (string f in Directory.GetFiles(dirPath, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        var attrs = File.GetAttributes(f);
+                        if ((attrs & FileAttributes.NotContentIndexed) == 0)
+                        {
+                            File.SetAttributes(f, attrs | FileAttributes.NotContentIndexed);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void ShredFilesInDirectory(string dirPath)
+        {
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(dirPath, "*", SearchOption.AllDirectories);
+            }
+            catch
+            {
+                return;
+            }
+
+            foreach (string file in files)
+            {
+                SafeDeleteFile(file);
+            }
         }
 
         private static void NormalizeAttributes(string dirPath)
@@ -452,15 +498,72 @@ namespace TresorManager
 
         private static void SafeDeleteFile(string path)
         {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
             try
             {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                File.SetAttributes(path, FileAttributes.Normal);
+
+                // Overwrite file contents with random bytes before deleting (full wipe up to 64 MB; head+tail 32 MB each for huge files)
+                const long maxFullWipe = 64L * 1024L * 1024L;
+                const long edgeWipe = 32L * 1024L * 1024L;
+                try
                 {
-                    File.SetAttributes(path, FileAttributes.Normal);
-                    File.Delete(path);
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None))
+                    {
+                        long len = fs.Length;
+                        if (len > 0)
+                        {
+                            byte[] noise = new byte[BufferSize];
+                            using (var rng = RandomNumberGenerator.Create())
+                            {
+                                if (len <= maxFullWipe)
+                                {
+                                    OverwriteRange(fs, 0, len, noise, rng);
+                                }
+                                else
+                                {
+                                    OverwriteRange(fs, 0, edgeWipe, noise, rng);
+                                    OverwriteRange(fs, len - edgeWipe, edgeWipe, noise, rng);
+                                }
+                            }
+                            fs.Flush(true);
+                            fs.SetLength(0);
+                            fs.Flush(true);
+                        }
+                    }
                 }
+                catch { }
+
+                // Rename to random filename before unlinking to obscure original filename in MFT
+                string targetToDelete = path;
+                try
+                {
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        string obfPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
+                        File.Move(path, obfPath);
+                        targetToDelete = obfPath;
+                    }
+                }
+                catch { }
+
+                File.Delete(targetToDelete);
             }
             catch { }
+        }
+
+        private static void OverwriteRange(FileStream fs, long offset, long length, byte[] buffer, RandomNumberGenerator rng)
+        {
+            fs.Seek(offset, SeekOrigin.Begin);
+            long remaining = length;
+            while (remaining > 0)
+            {
+                int chunk = (int)Math.Min(buffer.Length, remaining);
+                rng.GetBytes(buffer);
+                fs.Write(buffer, 0, chunk);
+                remaining -= chunk;
+            }
         }
 
         private sealed class HmacTeeWriteStream : Stream
