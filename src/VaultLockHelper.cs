@@ -67,6 +67,25 @@ namespace TresorManager
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        public static TimeSpan GetSystemIdleTime()
+        {
+            var info = new LASTINPUTINFO();
+            info.cbSize = (uint)Marshal.SizeOf(info);
+            if (!GetLastInputInfo(ref info)) return TimeSpan.Zero;
+            uint elapsedMs = unchecked((uint)Environment.TickCount - info.dwTime);
+            return TimeSpan.FromMilliseconds(elapsedMs);
+        }
+
         private const int SW_RESTORE = 9;
         private const int SW_SHOW = 5;
 
@@ -193,6 +212,76 @@ namespace TresorManager
             }
 
             Process.Start("explorer.exe", "\"" + folderPath + "\"");
+        }
+
+        public static void CloseExplorerFolderWindows(string folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath)) return;
+            string target = Path.GetFullPath(folderPath).TrimEnd('\\');
+            Type shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType == null) return;
+
+            object shell = null;
+            object windowsObj = null;
+            try
+            {
+                shell = Activator.CreateInstance(shellType);
+                dynamic dynShell = shell;
+                windowsObj = dynShell.Windows();
+                if (windowsObj == null) return;
+
+                dynamic windows = windowsObj;
+                int count = (int)windows.Count;
+                for (int i = count - 1; i >= 0; i--)
+                {
+                    object winObj = null;
+                    object docObj = null;
+                    object folderObj = null;
+                    object selfObj = null;
+                    try
+                    {
+                        winObj = windows.Item(i);
+                        if (winObj == null) continue;
+                        dynamic win = winObj;
+                        string fullName = (string)win.FullName;
+                        if (string.IsNullOrEmpty(fullName) ||
+                            !fullName.EndsWith("explorer.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        docObj = win.Document;
+                        if (docObj == null) continue;
+                        folderObj = ((dynamic)docObj).Folder;
+                        if (folderObj == null) continue;
+                        selfObj = ((dynamic)folderObj).Self;
+                        if (selfObj == null) continue;
+
+                        string loc = (string)((dynamic)selfObj).Path;
+                        if (string.IsNullOrEmpty(loc)) continue;
+
+                        string norm = Path.GetFullPath(loc).TrimEnd('\\');
+                        if (norm.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+                            norm.StartsWith(target + "\\", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { win.Quit(); } catch { }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        ReleaseCom(selfObj);
+                        ReleaseCom(folderObj);
+                        ReleaseCom(docObj);
+                        ReleaseCom(winObj);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                ReleaseCom(windowsObj);
+                ReleaseCom(shell);
+            }
         }
 
         private static bool TryFindExplorerWindow(string folderPath, out IntPtr foundHwnd)

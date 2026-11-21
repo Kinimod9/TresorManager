@@ -28,6 +28,7 @@ $args = @(
     "/r:System.Drawing.dll",
     "/r:System.IO.Compression.dll",
     "/r:System.IO.Compression.FileSystem.dll",
+    "/r:System.Security.dll",
     "/r:Microsoft.CSharp.dll"
 )
 if (Test-Path $icoPath) {

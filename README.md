@@ -48,14 +48,18 @@ Ready to run — no third-party dependencies or administrator rights required.
   Encrypted `.vault` containers, temporary working folders, and configuration reside inside a hidden core folder (`FileAttributes.Hidden | FileAttributes.NotContentIndexed` to block Windows Search indexing). Upon locking, decrypted working files and temporary archives are overwritten with random bytes and obfuscated before deletion, and matching Windows `Recent` shortcut traces as well as Microsoft Office MRU entries (Word/Excel/PowerPoint) are automatically cleaned up.
 - **🔗 Custom Shortcuts Anywhere (`--vault "<Name>"`):**  
   Place a normal Windows shortcut (`<Name>.lnk` with custom padlock-folder icon) on your Desktop, in `Documents`, `Pictures`, or any folder using the native Windows 10/11 Explorer folder picker (`IFileOpenDialog`).
-- **🪟 Automatic Lock on Explorer Close & Windows Shutdown:**  
-  Double-clicking a vault shortcut prompts for your password, unlocks the folder, opens it in Windows Explorer, and displays a System Tray indicator. As soon as you close that Explorer window (or shut down / log off Windows), the folder is automatically re-encrypted and wiped from the working directory.
+- **🪟 Automatic Lock on Explorer Close, `Win+L`, Standby, Idle & Shutdown:**  
+  Double-clicking a vault shortcut prompts for your password, unlocks the folder, opens it in Windows Explorer, and displays a System Tray indicator with completion notifications. Closing Explorer, locking Windows (`Win+L`), entering Standby/Sleep, reaching the configurable inactivity timeout, or shutting down Windows automatically re-encrypts and locks all open vaults.
+- **🧠 DPAPI In-Memory Session Protection:**  
+  While a vault is unlocked, the session password is encrypted in RAM using Windows DPAPI (`ProtectedData`, `DataProtectionScope.CurrentUser`) instead of remaining as a plaintext string.
+- **📁 Convert Existing Folders & Drag & Drop:**  
+  Drag any folder directly onto the window (or pick it in *Neuer Tresor*) to encrypt its entire contents into a new vault — with optional secure shredding of the source folder. Dragging a `.vault` file imports it immediately.
 - **🖼️ Automatic Viewer Release (`rstrtmgr.dll`):**  
   Uses the native **Windows Restart Manager API** (`RmRegisterResources` / `RmGetList`) to gracefully close image/document viewers (e.g., Windows Photos, Media Player, VLC, Paint) that still hold open file handles inside the vault when locking.
-- **💾 Encrypted Backup Export & Import:**  
-  Export encrypted `.vault` backups directly from the toolbar or context menu, and import existing `.vault` files with instant password verification.
+- **💾 Encrypted Backup Export & Import + Settings (`⚙`):**  
+  Export encrypted `.vault` backups directly from the toolbar or context menu, import existing `.vault` files with instant password verification, and configure auto-lock, shredding, trace cleanup, tray alerts, and Start Menu shortcuts from the built-in Settings dialog.
 - **🎨 High-DPI Modern UI & Password Dialogs:**  
-  Owner-drawn High-DPI (`SetProcessDPIAware`) vault list with status pills, right-click context menu, keyboard shortcuts (`Enter`, `F2`, `Delete`, `Ctrl+N`, `F5`), live **Caps Lock warning**, **Password Strength meter**, password visibility toggle (`👁`), and non-blocking async decryption.
+  Owner-drawn High-DPI (`SetProcessDPIAware`) vault list with clickable column sorting (`▲`/`▼`), status pills, right-click context menu, keyboard shortcuts (`Enter`, `F2`, `Delete`, `Ctrl+N`, `F5`), live **Caps Lock warning**, **Password Strength meter**, password visibility toggle (`👁`), and non-blocking async decryption.
 
 ---
 

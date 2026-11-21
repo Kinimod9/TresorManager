@@ -12,7 +12,8 @@ namespace TresorManager
     public class DirectVaultWatcherContext : ApplicationContext
     {
         private readonly VaultEntry _entry;
-        private readonly string _password;
+        private readonly AppSettings _settings;
+        private readonly ProtectedSessionSecret _secret;
         private readonly System.Windows.Forms.Timer _timer;
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _trayMenu;
@@ -20,10 +21,11 @@ namespace TresorManager
         private bool _explorerSeen;
         private bool _isLocking;
 
-        public DirectVaultWatcherContext(VaultEntry entry, string password, Icon appIcon)
+        public DirectVaultWatcherContext(VaultEntry entry, ProtectedSessionSecret secret, AppSettings settings, Icon appIcon)
         {
             _entry = entry;
-            _password = password;
+            _secret = secret;
+            _settings = settings ?? new AppSettings();
             _startedAt = DateTime.UtcNow;
 
             _trayMenu = new ContextMenuStrip();
@@ -32,7 +34,7 @@ namespace TresorManager
             miOpen.Click += (s, e) => VaultLockHelper.FocusOrOpenExplorerFolder(_entry.WorkFolderPath);
 
             var miLock = new ToolStripMenuItem("Jetzt sperren & verschlüsseln");
-            miLock.Click += async (s, e) => await LockAndExitAsync(false);
+            miLock.Click += async (s, e) => await LockAndExitAsync(false, true, null);
 
             _trayMenu.Items.Add(miOpen);
             _trayMenu.Items.Add(new ToolStripSeparator());
@@ -51,6 +53,8 @@ namespace TresorManager
             _trayIcon.DoubleClick += (s, e) => VaultLockHelper.FocusOrOpenExplorerFolder(_entry.WorkFolderPath);
 
             SystemEvents.SessionEnding += SystemEvents_SessionEnding;
+            SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
+            SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
 
             _timer = new System.Windows.Forms.Timer { Interval = 650 };
             _timer.Tick += Timer_Tick;
@@ -59,12 +63,34 @@ namespace TresorManager
 
         private void SystemEvents_SessionEnding(object sender, SessionEndingEventArgs e)
         {
-            LockSynchronouslyOnShutdown();
+            LockSynchronouslyImmediate();
+        }
+
+        private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock && _settings.LockOnSessionLockOrSuspend)
+            {
+                LockSynchronouslyImmediate();
+            }
+        }
+
+        private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend && _settings.LockOnSessionLockOrSuspend)
+            {
+                LockSynchronouslyImmediate();
+            }
         }
 
         private async void Timer_Tick(object sender, EventArgs e)
         {
             if (_isLocking) return;
+
+            if (_settings.IdleLockMinutes > 0 && VaultLockHelper.GetSystemIdleTime().TotalMinutes >= _settings.IdleLockMinutes)
+            {
+                await LockAndExitAsync(false, true, "Nach " + _settings.IdleLockMinutes + " Min. Inaktivität automatisch gesperrt.");
+                return;
+            }
 
             bool open = VaultLockHelper.IsExplorerFolderOpen(_entry.WorkFolderPath);
             if (open)
@@ -76,11 +102,11 @@ namespace TresorManager
             bool timedOutWithoutSeeing = !_explorerSeen && (DateTime.UtcNow - _startedAt).TotalSeconds >= 15;
             if (_explorerSeen || timedOutWithoutSeeing)
             {
-                await LockAndExitAsync(timedOutWithoutSeeing);
+                await LockAndExitAsync(timedOutWithoutSeeing, false, null);
             }
         }
 
-        private async Task LockAndExitAsync(bool showManualReadyPrompt)
+        private async Task LockAndExitAsync(bool showManualReadyPrompt, bool closeExplorerFirst, string customReason)
         {
             if (_isLocking) return;
             _isLocking = true;
@@ -99,12 +125,20 @@ namespace TresorManager
             {
                 _trayIcon.Text = "Verschlüssele '" + (_entry.Name.Length > 35 ? _entry.Name.Substring(0, 35) : _entry.Name) + "'...";
 
+                bool shred = _settings.SecureShredOnLock;
+                bool cleanTraces = _settings.CleanTracesOnLock;
+
                 bool deleted = await Task.Run(() =>
                 {
+                    if (closeExplorerFirst)
+                    {
+                        VaultLockHelper.CloseExplorerFolderWindows(_entry.WorkFolderPath);
+                        Thread.Sleep(250);
+                    }
                     VaultLockHelper.CloseLockingViewerApps(_entry.WorkFolderPath);
-                    VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, _password);
-                    bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
-                    VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                    _secret.UseSecret(pw => VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, pw, shred));
+                    bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath, shred);
+                    if (cleanTraces) VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                     return delOk;
                 });
 
@@ -115,6 +149,18 @@ namespace TresorManager
                         "Datei noch geöffnet",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Warning);
+                }
+                else if (_settings.ShowTrayNotifications)
+                {
+                    string body = string.IsNullOrEmpty(customReason)
+                        ? "Der Tresor '" + _entry.Name + "' wurde sicher verschlüsselt und gesperrt."
+                        : ("'" + _entry.Name + "': " + customReason);
+                    try
+                    {
+                        _trayIcon.ShowBalloonTip(2200, "Tresor sicher gesperrt", body, ToolTipIcon.Info);
+                        await Task.Delay(1800);
+                    }
+                    catch { }
                 }
             }
             catch (Exception ex)
@@ -127,7 +173,7 @@ namespace TresorManager
             }
         }
 
-        private void LockSynchronouslyOnShutdown()
+        private void LockSynchronouslyImmediate()
         {
             if (_isLocking) return;
             _isLocking = true;
@@ -136,10 +182,12 @@ namespace TresorManager
             {
                 if (Directory.Exists(_entry.WorkFolderPath))
                 {
+                    VaultLockHelper.CloseExplorerFolderWindows(_entry.WorkFolderPath);
+                    Thread.Sleep(200);
                     VaultLockHelper.CloseLockingViewerApps(_entry.WorkFolderPath);
-                    VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, _password);
-                    VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
-                    VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                    _secret.UseSecret(pw => VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, pw, _settings.SecureShredOnLock));
+                    VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath, _settings.SecureShredOnLock);
+                    if (_settings.CleanTracesOnLock) VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                 }
             }
             catch { }
@@ -152,6 +200,9 @@ namespace TresorManager
         private void CleanupAndExit()
         {
             SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
+            SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+            SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+            try { _secret.Dispose(); } catch { }
             try { _timer.Dispose(); } catch { }
             try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
             try { _trayMenu.Dispose(); } catch { }
@@ -240,7 +291,6 @@ namespace TresorManager
                     return;
                 }
 
-                // If folder already exists on disk (e.g. left open after crash/reboot)
                 if (Directory.Exists(entry.WorkFolderPath))
                 {
                     if (VaultLockHelper.IsExplorerFolderOpen(entry.WorkFolderPath))
@@ -272,9 +322,9 @@ namespace TresorManager
                     try
                     {
                         VaultLockHelper.CloseLockingViewerApps(entry.WorkFolderPath);
-                        VaultCrypto.LockFolder(entry.WorkFolderPath, entry.VaultPath, lockPw);
-                        bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(entry.WorkFolderPath);
-                        VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                        VaultCrypto.LockFolder(entry.WorkFolderPath, entry.VaultPath, lockPw, cfg.Settings.SecureShredOnLock);
+                        bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(entry.WorkFolderPath, cfg.Settings.SecureShredOnLock);
+                        if (cfg.Settings.CleanTracesOnLock) VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                         if (!delOk)
                         {
                             MessageBox.Show(
@@ -291,7 +341,8 @@ namespace TresorManager
                     return;
                 }
 
-                string validPw = null;
+                ProtectedSessionSecret secret = null;
+                bool shredTemp = cfg.Settings.SecureShredOnLock;
                 ModernDialogs.PromptPassword(
                     "Tresor öffnen: " + entry.Name,
                     "Passwort für '" + entry.Name + "' eingeben:",
@@ -302,8 +353,8 @@ namespace TresorManager
                     {
                         try
                         {
-                            VaultCrypto.UnlockFolder(entry.VaultPath, entry.WorkFolderPath, candidatePw);
-                            validPw = candidatePw;
+                            VaultCrypto.UnlockFolder(entry.VaultPath, entry.WorkFolderPath, candidatePw, shredTemp);
+                            secret = new ProtectedSessionSecret(candidatePw);
                             return null;
                         }
                         catch (Exception ex)
@@ -312,10 +363,10 @@ namespace TresorManager
                         }
                     },
                     "Entsperren");
-                if (validPw == null) return;
+                if (secret == null) return;
 
                 VaultLockHelper.FocusOrOpenExplorerFolder(entry.WorkFolderPath);
-                Application.Run(new DirectVaultWatcherContext(entry, validPw, appIcon));
+                Application.Run(new DirectVaultWatcherContext(entry, secret, cfg.Settings, appIcon));
             }
         }
     }

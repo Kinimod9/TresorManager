@@ -7,6 +7,70 @@ using System.Threading;
 
 namespace TresorManager
 {
+    public sealed class ProtectedSessionSecret : IDisposable
+    {
+        private byte[] _protectedData;
+        private byte[] _entropy;
+
+        public ProtectedSessionSecret(string secret)
+        {
+            _entropy = new byte[16];
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(_entropy);
+            }
+
+            byte[] raw = Encoding.UTF8.GetBytes(secret ?? "");
+            try
+            {
+                _protectedData = ProtectedData.Protect(raw, _entropy, DataProtectionScope.CurrentUser);
+            }
+            finally
+            {
+                Array.Clear(raw, 0, raw.Length);
+            }
+        }
+
+        public bool IsValid
+        {
+            get { return _protectedData != null && _protectedData.Length > 0; }
+        }
+
+        public T UseSecret<T>(Func<string, T> action)
+        {
+            if (_protectedData == null) throw new ObjectDisposedException("ProtectedSessionSecret");
+            byte[] raw = ProtectedData.Unprotect(_protectedData, _entropy, DataProtectionScope.CurrentUser);
+            try
+            {
+                string plain = Encoding.UTF8.GetString(raw);
+                return action(plain);
+            }
+            finally
+            {
+                Array.Clear(raw, 0, raw.Length);
+            }
+        }
+
+        public void UseSecret(Action<string> action)
+        {
+            UseSecret<int>(s => { action(s); return 0; });
+        }
+
+        public void Dispose()
+        {
+            if (_protectedData != null)
+            {
+                Array.Clear(_protectedData, 0, _protectedData.Length);
+                _protectedData = null;
+            }
+            if (_entropy != null)
+            {
+                Array.Clear(_entropy, 0, _entropy.Length);
+                _entropy = null;
+            }
+        }
+    }
+
     public static class VaultCrypto
     {
         private static readonly byte[] MagicBytes = Encoding.ASCII.GetBytes("K9VT1");
@@ -38,7 +102,7 @@ namespace TresorManager
             }
         }
 
-        public static void LockFolder(string folderPath, string outVaultPath, string password)
+        public static void LockFolder(string folderPath, string outVaultPath, string password, bool secureShredTemp = true)
         {
             if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
             {
@@ -61,7 +125,7 @@ namespace TresorManager
             }
             finally
             {
-                SafeDeleteFile(tempZip);
+                SafeDeleteFile(tempZip, secureShredTemp);
             }
         }
 
@@ -87,7 +151,7 @@ namespace TresorManager
             }
         }
 
-        public static void UnlockFolder(string inVaultPath, string folderPath, string password)
+        public static void UnlockFolder(string inVaultPath, string folderPath, string password, bool secureShredTemp = true)
         {
             string tempRoot = Directory.Exists(VaultConfig.CoreRoot) ? VaultConfig.CoreRoot : Path.GetTempPath();
             string tempZip = Path.Combine(tempRoot, ".tmp_dec_" + Guid.NewGuid().ToString("N") + ".zip");
@@ -109,17 +173,17 @@ namespace TresorManager
             {
                 if (createdFolder && Directory.Exists(folderPath))
                 {
-                    TryDeleteDirectoryWithRetries(folderPath);
+                    TryDeleteDirectoryWithRetries(folderPath, secureShredTemp);
                 }
                 throw;
             }
             finally
             {
-                SafeDeleteFile(tempZip);
+                SafeDeleteFile(tempZip, secureShredTemp);
             }
         }
 
-        public static void ReencryptVault(string vaultPath, string oldPassword, string newPassword)
+        public static void ReencryptVault(string vaultPath, string oldPassword, string newPassword, bool secureShredTemp = true)
         {
             string tempRoot = Directory.Exists(VaultConfig.CoreRoot) ? VaultConfig.CoreRoot : Path.GetTempPath();
             string tempZip = Path.Combine(tempRoot, ".tmp_reenc_" + Guid.NewGuid().ToString("N") + ".zip");
@@ -131,7 +195,50 @@ namespace TresorManager
             }
             finally
             {
-                SafeDeleteFile(tempZip);
+                SafeDeleteFile(tempZip, secureShredTemp);
+            }
+        }
+
+        public static void CopyDirectoryContents(string sourceDir, string destDir)
+        {
+            if (string.IsNullOrWhiteSpace(sourceDir) || !Directory.Exists(sourceDir))
+            {
+                throw new DirectoryNotFoundException("Quellordner nicht gefunden: " + sourceDir);
+            }
+
+            string fullSrc = Path.GetFullPath(sourceDir).TrimEnd('\\');
+            string fullDst = Path.GetFullPath(destDir).TrimEnd('\\');
+            if (fullDst.Equals(fullSrc, StringComparison.OrdinalIgnoreCase) ||
+                fullDst.StartsWith(fullSrc + "\\", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Zielordner darf nicht innerhalb des Quellordners liegen.");
+            }
+
+            Directory.CreateDirectory(destDir);
+            VaultConfig.ApplyHiddenAndNoIndex(destDir, false);
+
+            foreach (string file in Directory.GetFiles(sourceDir))
+            {
+                string destFile = Path.Combine(destDir, Path.GetFileName(file));
+                File.Copy(file, destFile, true);
+                try
+                {
+                    File.SetAttributes(destFile, FileAttributes.Normal | FileAttributes.NotContentIndexed);
+                }
+                catch { }
+            }
+
+            foreach (string subDir in Directory.GetDirectories(sourceDir))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(subDir);
+                    if ((di.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                }
+                catch { continue; }
+
+                string destSub = Path.Combine(destDir, Path.GetFileName(subDir));
+                CopyDirectoryContents(subDir, destSub);
             }
         }
 
@@ -196,7 +303,7 @@ namespace TresorManager
             }
             catch
             {
-                SafeDeleteFile(tempVault);
+                SafeDeleteFile(tempVault, false);
                 throw;
             }
             finally
@@ -381,7 +488,7 @@ namespace TresorManager
             try
             {
                 File.Replace(sourceTempFile, destinationFile, backupPath, true);
-                SafeDeleteFile(backupPath);
+                SafeDeleteFile(backupPath, false);
             }
             catch
             {
@@ -389,12 +496,12 @@ namespace TresorManager
                 {
                     try { File.Move(backupPath, destinationFile); } catch { }
                 }
-                SafeDeleteFile(backupPath);
+                SafeDeleteFile(backupPath, false);
                 throw;
             }
         }
 
-        public static bool TryDeleteDirectoryWithRetries(string dirPath)
+        public static bool TryDeleteDirectoryWithRetries(string dirPath, bool secureShred = true)
         {
             for (int i = 0; i < 4; i++)
             {
@@ -402,7 +509,10 @@ namespace TresorManager
                 {
                     if (!Directory.Exists(dirPath)) return true;
                     NormalizeAttributes(dirPath);
-                    ShredFilesInDirectory(dirPath);
+                    if (secureShred)
+                    {
+                        ShredFilesInDirectory(dirPath);
+                    }
                     Directory.Delete(dirPath, true);
                     return true;
                 }
@@ -453,7 +563,7 @@ namespace TresorManager
 
             foreach (string file in files)
             {
-                SafeDeleteFile(file);
+                SafeDeleteFile(file, true);
             }
         }
 
@@ -496,57 +606,61 @@ namespace TresorManager
             catch { }
         }
 
-        private static void SafeDeleteFile(string path)
+        private static void SafeDeleteFile(string path, bool secureShred)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
             try
             {
                 File.SetAttributes(path, FileAttributes.Normal);
 
-                // Overwrite file contents with random bytes before deleting (full wipe up to 64 MB; head+tail 32 MB each for huge files)
-                const long maxFullWipe = 64L * 1024L * 1024L;
-                const long edgeWipe = 32L * 1024L * 1024L;
-                try
+                if (secureShred)
                 {
-                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None))
+                    const long maxFullWipe = 64L * 1024L * 1024L;
+                    const long edgeWipe = 32L * 1024L * 1024L;
+                    try
                     {
-                        long len = fs.Length;
-                        if (len > 0)
+                        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None))
                         {
-                            byte[] noise = new byte[BufferSize];
-                            using (var rng = RandomNumberGenerator.Create())
+                            long len = fs.Length;
+                            if (len > 0)
                             {
-                                if (len <= maxFullWipe)
+                                byte[] noise = new byte[BufferSize];
+                                using (var rng = RandomNumberGenerator.Create())
                                 {
-                                    OverwriteRange(fs, 0, len, noise, rng);
+                                    if (len <= maxFullWipe)
+                                    {
+                                        OverwriteRange(fs, 0, len, noise, rng);
+                                    }
+                                    else
+                                    {
+                                        OverwriteRange(fs, 0, edgeWipe, noise, rng);
+                                        OverwriteRange(fs, len - edgeWipe, edgeWipe, noise, rng);
+                                    }
                                 }
-                                else
-                                {
-                                    OverwriteRange(fs, 0, edgeWipe, noise, rng);
-                                    OverwriteRange(fs, len - edgeWipe, edgeWipe, noise, rng);
-                                }
+                                fs.Flush(true);
+                                fs.SetLength(0);
+                                fs.Flush(true);
                             }
-                            fs.Flush(true);
-                            fs.SetLength(0);
-                            fs.Flush(true);
                         }
                     }
+                    catch { }
                 }
-                catch { }
 
-                // Rename to random filename before unlinking to obscure original filename in MFT
                 string targetToDelete = path;
-                try
+                if (secureShred)
                 {
-                    string dir = Path.GetDirectoryName(path);
-                    if (!string.IsNullOrEmpty(dir))
+                    try
                     {
-                        string obfPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
-                        File.Move(path, obfPath);
-                        targetToDelete = obfPath;
+                        string dir = Path.GetDirectoryName(path);
+                        if (!string.IsNullOrEmpty(dir))
+                        {
+                            string obfPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
+                            File.Move(path, obfPath);
+                            targetToDelete = obfPath;
+                        }
                     }
+                    catch { }
                 }
-                catch { }
 
                 File.Delete(targetToDelete);
             }

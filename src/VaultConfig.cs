@@ -7,6 +7,24 @@ using System.Windows.Forms;
 
 namespace TresorManager
 {
+    public class AppSettings
+    {
+        public bool LockOnSessionLockOrSuspend { get; set; }
+        public int IdleLockMinutes { get; set; }
+        public bool CleanTracesOnLock { get; set; }
+        public bool SecureShredOnLock { get; set; }
+        public bool ShowTrayNotifications { get; set; }
+
+        public AppSettings()
+        {
+            LockOnSessionLockOrSuspend = true;
+            IdleLockMinutes = 0;
+            CleanTracesOnLock = true;
+            SecureShredOnLock = true;
+            ShowTrayNotifications = true;
+        }
+    }
+
     public class VaultEntry
     {
         public string Name { get; set; }
@@ -69,10 +87,12 @@ namespace TresorManager
             get { return Path.Combine(CoreRoot, "TresorManager.exe"); }
         }
 
+        public AppSettings Settings { get; set; }
         public List<VaultEntry> Vaults { get; set; }
 
         public VaultConfig()
         {
+            Settings = new AppSettings();
             Vaults = new List<VaultEntry>();
         }
 
@@ -174,6 +194,31 @@ namespace TresorManager
                         {
                             curShortcutPath = ExtractValue(line);
                         }
+                        else if (line.StartsWith("\"LockOnSessionLockOrSuspend\""))
+                        {
+                            bool b;
+                            if (bool.TryParse(ExtractRawValue(line), out b)) cfg.Settings.LockOnSessionLockOrSuspend = b;
+                        }
+                        else if (line.StartsWith("\"IdleLockMinutes\""))
+                        {
+                            int n;
+                            if (int.TryParse(ExtractRawValue(line), out n) && n >= 0) cfg.Settings.IdleLockMinutes = n;
+                        }
+                        else if (line.StartsWith("\"CleanTracesOnLock\""))
+                        {
+                            bool b;
+                            if (bool.TryParse(ExtractRawValue(line), out b)) cfg.Settings.CleanTracesOnLock = b;
+                        }
+                        else if (line.StartsWith("\"SecureShredOnLock\""))
+                        {
+                            bool b;
+                            if (bool.TryParse(ExtractRawValue(line), out b)) cfg.Settings.SecureShredOnLock = b;
+                        }
+                        else if (line.StartsWith("\"ShowTrayNotifications\""))
+                        {
+                            bool b;
+                            if (bool.TryParse(ExtractRawValue(line), out b)) cfg.Settings.ShowTrayNotifications = b;
+                        }
                     }
                 }
                 catch { }
@@ -264,6 +309,41 @@ namespace TresorManager
             string targetExe = File.Exists(CoreExePath) ? CoreExePath : Application.ExecutablePath;
             string iconLoc = (File.Exists(IconPath) ? IconPath : targetExe) + ",0";
 
+            CreateShortcutInternal(
+                lnkPath,
+                targetExe,
+                "--vault \"" + entry.Name.Replace("\"", "") + "\"",
+                CoreRoot,
+                iconLoc,
+                "Passwortgeschützter Ordner: " + entry.Name
+            );
+
+            entry.ShortcutPath = lnkPath;
+            Save();
+            return lnkPath;
+        }
+
+        public static string CreateStartMenuShortcut()
+        {
+            EnsureCoreDirectories();
+            string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            string lnkPath = Path.Combine(programsDir, "Tresor Manager.lnk");
+            string targetExe = File.Exists(CoreExePath) ? CoreExePath : Application.ExecutablePath;
+            string iconLoc = (File.Exists(IconPath) ? IconPath : targetExe) + ",0";
+
+            CreateShortcutInternal(
+                lnkPath,
+                targetExe,
+                "",
+                CoreRoot,
+                iconLoc,
+                "Tresor Manager – Passwortgeschützte Ordner (AES-256)"
+            );
+            return lnkPath;
+        }
+
+        private static void CreateShortcutInternal(string lnkPath, string targetExe, string arguments, string workingDir, string iconLoc, string description)
+        {
             Type wshType = Type.GetTypeFromProgID("WScript.Shell");
             if (wshType == null)
             {
@@ -279,10 +359,10 @@ namespace TresorManager
                 scObj = dynWsh.CreateShortcut(lnkPath);
                 dynamic sc = scObj;
                 sc.TargetPath = targetExe;
-                sc.Arguments = "--vault \"" + entry.Name.Replace("\"", "") + "\"";
-                sc.WorkingDirectory = CoreRoot;
+                sc.Arguments = arguments;
+                sc.WorkingDirectory = workingDir;
                 sc.IconLocation = iconLoc;
-                sc.Description = "Passwortgeschützter Ordner: " + entry.Name;
+                sc.Description = description;
                 sc.Save();
             }
             finally
@@ -290,10 +370,6 @@ namespace TresorManager
                 if (scObj != null && Marshal.IsComObject(scObj)) Marshal.ReleaseComObject(scObj);
                 if (wsh != null && Marshal.IsComObject(wsh)) Marshal.ReleaseComObject(wsh);
             }
-
-            entry.ShortcutPath = lnkPath;
-            Save();
-            return lnkPath;
         }
 
         public void Remove(VaultEntry entry)
@@ -306,8 +382,16 @@ namespace TresorManager
             try
             {
                 EnsureCoreDirectories();
+                var s = Settings ?? new AppSettings();
                 var sb = new StringBuilder();
                 sb.AppendLine("{");
+                sb.AppendLine("  \"Settings\": {");
+                sb.AppendLine("    \"LockOnSessionLockOrSuspend\": " + (s.LockOnSessionLockOrSuspend ? "true" : "false") + ",");
+                sb.AppendLine("    \"IdleLockMinutes\": " + s.IdleLockMinutes + ",");
+                sb.AppendLine("    \"CleanTracesOnLock\": " + (s.CleanTracesOnLock ? "true" : "false") + ",");
+                sb.AppendLine("    \"SecureShredOnLock\": " + (s.SecureShredOnLock ? "true" : "false") + ",");
+                sb.AppendLine("    \"ShowTrayNotifications\": " + (s.ShowTrayNotifications ? "true" : "false"));
+                sb.AppendLine("  },");
                 sb.AppendLine("  \"Vaults\": [");
                 for (int i = 0; i < Vaults.Count; i++)
                 {
@@ -369,6 +453,13 @@ namespace TresorManager
                 cleaned = "Tresor_" + cleaned;
             }
             return cleaned;
+        }
+
+        private static string ExtractRawValue(string line)
+        {
+            int idx = line.IndexOf(':');
+            if (idx < 0) return "";
+            return line.Substring(idx + 1).Trim().Trim('"');
         }
 
         private static string ExtractValue(string line)

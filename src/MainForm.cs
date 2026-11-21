@@ -14,7 +14,7 @@ namespace TresorManager
     public class OpenVaultSession : IDisposable
     {
         public VaultEntry Entry { get; set; }
-        public string Password { get; set; }
+        public ProtectedSessionSecret Secret { get; set; }
         public DateTime OpenedAt { get; set; }
         public bool ExplorerSeen { get; set; }
         public bool IsLocking { get; set; }
@@ -22,6 +22,11 @@ namespace TresorManager
 
         public void Dispose()
         {
+            if (Secret != null)
+            {
+                Secret.Dispose();
+                Secret = null;
+            }
             if (VaultMutex != null)
             {
                 try { VaultMutex.ReleaseMutex(); } catch { }
@@ -49,6 +54,7 @@ namespace TresorManager
 
         private Bitmap _headerIconBmp;
         private Label _lblBadge;
+        private Button _btnSettings;
         private ModernListView _listView;
         private Label _lblEmptyHint;
         private Button _btnOpenLock;
@@ -64,6 +70,8 @@ namespace TresorManager
         private ContextMenuStrip _backupMenu;
         private System.Windows.Forms.Timer _watchTimer;
         private bool _isBusy;
+        private int _sortColumn = 0;
+        private bool _sortAscending = true;
 
         public MainForm(Icon appIcon)
         {
@@ -80,6 +88,8 @@ namespace TresorManager
 
             FormClosing += MainForm_FormClosing;
             SystemEvents.SessionEnding += SystemEvents_SessionEnding;
+            SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
+            SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
         }
 
         private void InitializeUi()
@@ -91,7 +101,10 @@ namespace TresorManager
             Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
             BackColor = UiTheme.Surface;
             KeyPreview = true;
+            AllowDrop = true;
             KeyDown += MainForm_KeyDown;
+            DragEnter += MainForm_DragEnter;
+            DragDrop += MainForm_DragDrop;
 
             // 1. Dark-Slate Header Banner
             var headerPanel = new Panel
@@ -136,7 +149,7 @@ namespace TresorManager
 
             var lblSub = new Label
             {
-                Text = "AES-256-CBC + HMAC-SHA256 • Versteckter Core-Speicher • Automatisches Sperren",
+                Text = "AES-256-CBC + HMAC-SHA256 • DPAPI-RAM-Schutz • Automatisches Sperren",
                 Font = new Font("Segoe UI", 8.8F, FontStyle.Regular),
                 ForeColor = UiTheme.CyanAccent,
                 Location = new Point(textLeft + 1, 43),
@@ -151,11 +164,30 @@ namespace TresorManager
                 ForeColor = Color.FromArgb(134, 239, 172),
                 BackColor = Color.FromArgb(30, 41, 59),
                 AutoSize = false,
-                Size = new Size(176, 28),
+                Size = new Size(168, 28),
                 TextAlign = ContentAlignment.MiddleCenter,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(ClientSize.Width - 196, 23)
+                Location = new Point(ClientSize.Width - 234, 23)
             };
+
+            _btnSettings = new Button
+            {
+                Text = "⚙",
+                Font = new Font("Segoe UI Symbol", 12F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                BackColor = Color.FromArgb(30, 41, 59),
+                FlatStyle = FlatStyle.Flat,
+                Size = new Size(34, 28),
+                Location = new Point(ClientSize.Width - 54, 23),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            _btnSettings.FlatAppearance.BorderSize = 0;
+            _btnSettings.FlatAppearance.MouseOverBackColor = Color.FromArgb(51, 65, 85);
+            _btnSettings.Click += BtnSettings_Click;
+            var tt = new ToolTip();
+            tt.SetToolTip(_btnSettings, "Einstellungen (Auto-Sperre, Shredding, Startmenü)");
 
             var accentLine = new Panel
             {
@@ -167,6 +199,7 @@ namespace TresorManager
             headerPanel.Controls.Add(lblHeader);
             headerPanel.Controls.Add(lblSub);
             headerPanel.Controls.Add(_lblBadge);
+            headerPanel.Controls.Add(_btnSettings);
             headerPanel.Controls.Add(accentLine);
 
             // 2. Footer Status Bar
@@ -180,7 +213,7 @@ namespace TresorManager
 
             _statusLabel = new Label
             {
-                Text = "Bereit. Doppelklick oder Enter öffnet einen Tresor.",
+                Text = "Bereit. Doppelklick öffnet einen Tresor • Ordner oder .vault-Datei hierher ziehen zum Erstellen/Importieren.",
                 Font = new Font("Segoe UI", 8.8F, FontStyle.Regular),
                 ForeColor = UiTheme.TextSecondary,
                 Location = new Point(20, 9),
@@ -231,7 +264,7 @@ namespace TresorManager
 
             _btnNew = new Button { Text = "+ Neuer Tresor", Location = new Point(150, 12), Size = new Size(122, 36) };
             UiTheme.StyleSecondaryButton(_btnNew);
-            _btnNew.Click += async (s, e) => await CreateNewVaultAsync();
+            _btnNew.Click += async (s, e) => await CreateNewVaultAsync(null);
 
             _btnRename = new Button { Text = "Umbenennen", Location = new Point(280, 12), Size = new Size(106, 36) };
             UiTheme.StyleSecondaryButton(_btnRename);
@@ -298,7 +331,7 @@ namespace TresorManager
                 MultiSelect = false,
                 BorderStyle = BorderStyle.None,
                 BackColor = Color.White,
-                HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                HeaderStyle = ColumnHeaderStyle.Clickable,
                 OwnerDraw = true,
                 SmallImageList = rowHeightSpacer
             };
@@ -311,6 +344,7 @@ namespace TresorManager
             _listView.DrawColumnHeader += ListView_DrawColumnHeader;
             _listView.DrawItem += ListView_DrawItem;
             _listView.DrawSubItem += ListView_DrawSubItem;
+            _listView.ColumnClick += ListView_ColumnClick;
             _listView.SelectedIndexChanged += (s, e) => UpdateButtons();
             _listView.DoubleClick += async (s, e) => await OpenOrLockSelectedAsync();
             _listView.MouseClick += ListView_MouseClick;
@@ -318,7 +352,7 @@ namespace TresorManager
 
             _lblEmptyHint = new Label
             {
-                Text = "Noch keine Tresore vorhanden.\nKlicke unten auf '+ Neuer Tresor', um deinen ersten verschlüsselten Ordner anzulegen.",
+                Text = "Noch keine Tresore vorhanden.\nKlicke unten auf '+ Neuer Tresor' oder ziehe einen bestehenden Ordner direkt hier hinein.",
                 Font = new Font("Segoe UI", 10F, FontStyle.Regular),
                 ForeColor = UiTheme.TextMuted,
                 BackColor = Color.White,
@@ -352,7 +386,7 @@ namespace TresorManager
             miExport.Click += (s, e) => ExportSelectedVault();
 
             var miImport = new ToolStripMenuItem("Tresor importieren (.vault)...");
-            miImport.Click += (s, e) => ImportVaultFromFile();
+            miImport.Click += (s, e) => ImportVaultFromFile(null);
 
             _backupMenu.Items.Add(miExport);
             _backupMenu.Items.Add(miImport);
@@ -362,6 +396,108 @@ namespace TresorManager
                 miExport.Enabled = !_isBusy && sel != null && File.Exists(sel.VaultPath) && !IsVaultOpen(sel);
                 miImport.Enabled = !_isBusy;
             };
+        }
+
+        private void BtnSettings_Click(object sender, EventArgs e)
+        {
+            if (_isBusy) return;
+            using (var dlg = new SettingsDialog(_config.Settings, _appIcon))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    _config.Save();
+                    _statusLabel.Text = "Einstellungen gespeichert.";
+                }
+            }
+        }
+
+        private void MainForm_DragEnter(object sender, DragEventArgs e)
+        {
+            if (_isBusy)
+            {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+            if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effect = DragDropEffects.Copy;
+            }
+            else
+            {
+                e.Effect = DragDropEffects.None;
+            }
+        }
+
+        private async void MainForm_DragDrop(object sender, DragEventArgs e)
+        {
+            if (_isBusy || e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            string[] paths = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (paths == null || paths.Length == 0) return;
+
+            string first = paths[0];
+            if (paths.Length == 1 && File.Exists(first) && first.EndsWith(".vault", StringComparison.OrdinalIgnoreCase))
+            {
+                ImportVaultFromFile(first);
+                return;
+            }
+
+            if (paths.Length == 1 && Directory.Exists(first))
+            {
+                await CreateNewVaultAsync(first);
+                return;
+            }
+
+            var sel = GetSelectedVault();
+            if (sel != null && IsVaultOpen(sel) && Directory.Exists(sel.WorkFolderPath))
+            {
+                try
+                {
+                    int copied = 0;
+                    foreach (string p in paths)
+                    {
+                        if (File.Exists(p))
+                        {
+                            string dest = Path.Combine(sel.WorkFolderPath, Path.GetFileName(p));
+                            File.Copy(p, dest, true);
+                            try { File.SetAttributes(dest, FileAttributes.Normal | FileAttributes.NotContentIndexed); } catch { }
+                            copied++;
+                        }
+                        else if (Directory.Exists(p))
+                        {
+                            string dest = Path.Combine(sel.WorkFolderPath, Path.GetFileName(p.TrimEnd('\\')));
+                            VaultCrypto.CopyDirectoryContents(p, dest);
+                            copied++;
+                        }
+                    }
+                    _statusLabel.Text = copied + " Element(e) in den offenen Tresor '" + sel.Name + "' kopiert.";
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Fehler beim Kopieren in den Tresor: " + ex.Message, "Fehler", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            else
+            {
+                MessageBox.Show(
+                    "Ziehe einen kompletten Ordner hierher, um daraus einen neuen Tresor zu erstellen, oder öffne zuerst einen Tresor, um einzelne Dateien hinein zu kopieren.",
+                    "Drag & Drop",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+        }
+
+        private void ListView_ColumnClick(object sender, ColumnClickEventArgs e)
+        {
+            if (_sortColumn == e.Column)
+            {
+                _sortAscending = !_sortAscending;
+            }
+            else
+            {
+                _sortColumn = e.Column;
+                _sortAscending = true;
+            }
+            RefreshList();
         }
 
         private void ListView_MouseClick(object sender, MouseEventArgs e)
@@ -453,8 +589,15 @@ namespace TresorManager
             {
                 e.Graphics.FillRectangle(bg, e.Bounds);
                 e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+
+                string headerText = e.Header.Text;
+                if (e.ColumnIndex == _sortColumn)
+                {
+                    headerText += _sortAscending ? "  ▲" : "  ▼";
+                }
                 var textRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y, e.Bounds.Width - 14, e.Bounds.Height);
-                TextRenderer.DrawText(e.Graphics, e.Header.Text, font, textRect, UiTheme.TextSecondary,
+                TextRenderer.DrawText(e.Graphics, headerText, font, textRect,
+                    e.ColumnIndex == _sortColumn ? UiTheme.TextMain : UiTheme.TextSecondary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
         }
@@ -568,7 +711,7 @@ namespace TresorManager
             if (e.Control && e.KeyCode == Keys.N)
             {
                 e.Handled = true;
-                await CreateNewVaultAsync();
+                await CreateNewVaultAsync(null);
             }
             else if (e.KeyCode == Keys.F5)
             {
@@ -605,6 +748,44 @@ namespace TresorManager
             return _openSessions.ContainsKey(v.VaultPath) || Directory.Exists(v.WorkFolderPath);
         }
 
+        private List<VaultEntry> GetSortedVaults()
+        {
+            var list = new List<VaultEntry>(_config.Vaults);
+            list.Sort((a, b) =>
+            {
+                int cmp = 0;
+                switch (_sortColumn)
+                {
+                    case 0:
+                        cmp = string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
+                        break;
+                    case 1:
+                        int sa = IsVaultOpen(a) ? 0 : (File.Exists(a.VaultPath) ? 1 : 2);
+                        int sb = IsVaultOpen(b) ? 0 : (File.Exists(b.VaultPath) ? 1 : 2);
+                        cmp = sa.CompareTo(sb);
+                        break;
+                    case 2:
+                        long la = File.Exists(a.VaultPath) ? new FileInfo(a.VaultPath).Length : -1;
+                        long lb = File.Exists(b.VaultPath) ? new FileInfo(b.VaultPath).Length : -1;
+                        cmp = la.CompareTo(lb);
+                        break;
+                    case 3:
+                        DateTime da = File.Exists(a.VaultPath) ? File.GetLastWriteTimeUtc(a.VaultPath) : DateTime.MinValue;
+                        DateTime db = File.Exists(b.VaultPath) ? File.GetLastWriteTimeUtc(b.VaultPath) : DateTime.MinValue;
+                        cmp = da.CompareTo(db);
+                        break;
+                    case 4:
+                        string pa = (!string.IsNullOrEmpty(a.ShortcutPath) && File.Exists(a.ShortcutPath)) ? a.ShortcutPath : "";
+                        string pb = (!string.IsNullOrEmpty(b.ShortcutPath) && File.Exists(b.ShortcutPath)) ? b.ShortcutPath : "";
+                        cmp = string.Compare(pa, pb, StringComparison.CurrentCultureIgnoreCase);
+                        break;
+                }
+                if (cmp == 0) cmp = string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase);
+                return _sortAscending ? cmp : -cmp;
+            });
+            return list;
+        }
+
         private void RefreshList()
         {
             string prevSelected = GetSelectedVault() != null ? GetSelectedVault().VaultPath : null;
@@ -612,7 +793,7 @@ namespace TresorManager
             _listView.Items.Clear();
 
             int openCount = 0;
-            foreach (var v in _config.Vaults)
+            foreach (var v in GetSortedVaults())
             {
                 bool open = IsVaultOpen(v);
                 if (open) openCount++;
@@ -644,6 +825,7 @@ namespace TresorManager
                 _listView.Items[0].Selected = true;
             }
             _listView.EndUpdate();
+            _listView.Invalidate();
 
             _lblEmptyHint.Visible = (_config.Vaults.Count == 0);
 
@@ -685,6 +867,7 @@ namespace TresorManager
             _btnBackup.Enabled = !_isBusy;
             _btnRemove.Enabled = !_isBusy && hasSel && !isOpen;
             _btnLockAll.Enabled = !_isBusy;
+            _btnSettings.Enabled = !_isBusy;
         }
 
         private void SetBusy(bool busy, string statusText = null)
@@ -703,7 +886,7 @@ namespace TresorManager
 
             if (IsVaultOpen(v))
             {
-                await LockVaultAsync(v, false);
+                await LockVaultAsync(v, false, true);
             }
             else
             {
@@ -719,7 +902,6 @@ namespace TresorManager
                 return;
             }
 
-            // If another process (e.g. direct shortcut) already unlocked this vault, just bring its Explorer window forward
             if (Directory.Exists(v.WorkFolderPath) && VaultLockHelper.IsExplorerFolderOpen(v.WorkFolderPath))
             {
                 VaultLockHelper.FocusOrOpenExplorerFolder(v.WorkFolderPath);
@@ -728,7 +910,8 @@ namespace TresorManager
                 return;
             }
 
-            string unlockedPw = null;
+            ProtectedSessionSecret secret = null;
+            bool shredTemp = _config.Settings.SecureShredOnLock;
             string pw = ModernDialogs.PromptPassword(
                 "Tresor öffnen: " + v.Name,
                 "Passwort für '" + v.Name + "' eingeben:",
@@ -739,8 +922,8 @@ namespace TresorManager
                 {
                     try
                     {
-                        VaultCrypto.UnlockFolder(v.VaultPath, v.WorkFolderPath, candidatePw);
-                        unlockedPw = candidatePw;
+                        VaultCrypto.UnlockFolder(v.VaultPath, v.WorkFolderPath, candidatePw, shredTemp);
+                        secret = new ProtectedSessionSecret(candidatePw);
                         return null;
                     }
                     catch (Exception ex)
@@ -750,7 +933,11 @@ namespace TresorManager
                 },
                 "Entsperren");
 
-            if (pw == null || unlockedPw == null) return;
+            if (pw == null || secret == null)
+            {
+                if (secret != null) secret.Dispose();
+                return;
+            }
 
             Mutex vaultMutex = null;
             try
@@ -768,7 +955,7 @@ namespace TresorManager
             _openSessions[v.VaultPath] = new OpenVaultSession
             {
                 Entry = v,
-                Password = unlockedPw,
+                Secret = secret,
                 OpenedAt = DateTime.UtcNow,
                 ExplorerSeen = false,
                 IsLocking = false,
@@ -780,7 +967,7 @@ namespace TresorManager
             RefreshList();
         }
 
-        private async Task<bool> LockVaultAsync(VaultEntry v, bool silent)
+        private async Task<bool> LockVaultAsync(VaultEntry v, bool silent, bool closeExplorerFirst)
         {
             OpenVaultSession session;
             _openSessions.TryGetValue(v.VaultPath, out session);
@@ -790,14 +977,18 @@ namespace TresorManager
                 session.IsLocking = true;
             }
 
+            ProtectedSessionSecret tempSecret = null;
             try
             {
-                string pw = session != null ? session.Password : null;
-                if (string.IsNullOrEmpty(pw))
+                ProtectedSessionSecret activeSecret = (session != null && session.Secret != null && session.Secret.IsValid)
+                    ? session.Secret
+                    : null;
+
+                if (activeSecret == null)
                 {
                     if (silent) return false;
                     bool hasExisting = File.Exists(v.VaultPath);
-                    pw = ModernDialogs.PromptPassword(
+                    string manualPw = ModernDialogs.PromptPassword(
                         "Tresor sperren: " + v.Name,
                         hasExisting ? "Aktuelles Passwort zum Sperren bestätigen:" : "Neues Passwort zum Sperren festlegen:",
                         !hasExisting,
@@ -817,17 +1008,27 @@ namespace TresorManager
                             })
                             : null,
                         "Sperren");
-                    if (pw == null) return false;
+                    if (manualPw == null) return false;
+                    tempSecret = new ProtectedSessionSecret(manualPw);
+                    activeSecret = tempSecret;
                 }
 
                 SetBusy(true, "Schließe offene Dateien & verschlüssele '" + v.Name + "'...");
 
+                bool shred = _config.Settings.SecureShredOnLock;
+                bool cleanTraces = _config.Settings.CleanTracesOnLock;
+
                 bool deleted = await Task.Run(() =>
                 {
+                    if (closeExplorerFirst)
+                    {
+                        VaultLockHelper.CloseExplorerFolderWindows(v.WorkFolderPath);
+                        Thread.Sleep(250);
+                    }
                     VaultLockHelper.CloseLockingViewerApps(v.WorkFolderPath);
-                    VaultCrypto.LockFolder(v.WorkFolderPath, v.VaultPath, pw);
-                    bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(v.WorkFolderPath);
-                    VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                    activeSecret.UseSecret(pw => VaultCrypto.LockFolder(v.WorkFolderPath, v.VaultPath, pw, shred));
+                    bool delOk = VaultCrypto.TryDeleteDirectoryWithRetries(v.WorkFolderPath, shred);
+                    if (cleanTraces) VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                     return delOk;
                 });
 
@@ -865,25 +1066,33 @@ namespace TresorManager
             }
             finally
             {
+                if (tempSecret != null) tempSecret.Dispose();
                 if (session != null) session.IsLocking = false;
             }
         }
 
-        private void LockAllOpenVaultsSynchronously()
+        private void LockAllOpenVaultsSynchronously(bool closeExplorerFirst)
         {
+            bool shred = _config.Settings.SecureShredOnLock;
+            bool cleanTraces = _config.Settings.CleanTracesOnLock;
             var sessions = new List<OpenVaultSession>(_openSessions.Values);
             foreach (var s in sessions)
             {
-                if (s.IsLocking || string.IsNullOrEmpty(s.Password)) continue;
+                if (s.IsLocking || s.Secret == null || !s.Secret.IsValid) continue;
                 s.IsLocking = true;
                 try
                 {
                     if (Directory.Exists(s.Entry.WorkFolderPath))
                     {
+                        if (closeExplorerFirst)
+                        {
+                            VaultLockHelper.CloseExplorerFolderWindows(s.Entry.WorkFolderPath);
+                            Thread.Sleep(200);
+                        }
                         VaultLockHelper.CloseLockingViewerApps(s.Entry.WorkFolderPath);
-                        VaultCrypto.LockFolder(s.Entry.WorkFolderPath, s.Entry.VaultPath, s.Password);
-                        VaultCrypto.TryDeleteDirectoryWithRetries(s.Entry.WorkFolderPath);
-                        VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                        s.Secret.UseSecret(pw => VaultCrypto.LockFolder(s.Entry.WorkFolderPath, s.Entry.VaultPath, pw, shred));
+                        VaultCrypto.TryDeleteDirectoryWithRetries(s.Entry.WorkFolderPath, shred);
+                        if (cleanTraces) VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
                     }
                 }
                 catch { }
@@ -892,6 +1101,10 @@ namespace TresorManager
                     s.Dispose();
                     _openSessions.Remove(s.Entry.VaultPath);
                 }
+            }
+            if (!IsDisposed && IsHandleCreated)
+            {
+                try { BeginInvoke((Action)(() => { RefreshList(); _statusLabel.Text = "Alle offenen Tresore automatisch gesperrt."; })); } catch { }
             }
         }
 
@@ -904,13 +1117,31 @@ namespace TresorManager
             }
             foreach (var entry in entries)
             {
-                await LockVaultAsync(entry, false);
+                await LockVaultAsync(entry, false, true);
             }
         }
 
         private async void WatchTimer_Tick(object sender, EventArgs e)
         {
             if (_isBusy || _openSessions.Count == 0) return;
+
+            // Check idle auto-lock timeout
+            int idleMins = _config.Settings.IdleLockMinutes;
+            if (idleMins > 0 && VaultLockHelper.GetSystemIdleTime().TotalMinutes >= idleMins)
+            {
+                var openEntries = new List<VaultEntry>();
+                foreach (var s in _openSessions.Values)
+                {
+                    if (!s.IsLocking) openEntries.Add(s.Entry);
+                }
+                foreach (var entry in openEntries)
+                {
+                    await LockVaultAsync(entry, true, true);
+                }
+                _statusLabel.Text = "Tresor(e) nach " + idleMins + " Min. Inaktivität automatisch gesperrt.";
+                return;
+            }
+
             var keys = new List<string>(_openSessions.Keys);
             foreach (string k in keys)
             {
@@ -924,12 +1155,12 @@ namespace TresorManager
                 }
                 else if (s.ExplorerSeen)
                 {
-                    await LockVaultAsync(s.Entry, false);
+                    await LockVaultAsync(s.Entry, false, false);
                 }
             }
         }
 
-        private async Task CreateNewVaultAsync()
+        private async Task CreateNewVaultAsync(string prefillSourceFolder)
         {
             string defaultShortcutDir = GetPreferredDefaultShortcutFolder();
             using (var dlg = new NewVaultDialog(defaultShortcutDir, _appIcon, (name) =>
@@ -944,12 +1175,16 @@ namespace TresorManager
                     return "Ein Tresor mit diesem Namen existiert bereits.";
                 }
                 return null;
-            }))
+            }, prefillSourceFolder))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
                 string displayName = dlg.VaultName;
                 string safeName = VaultConfig.SanitizeFileName(displayName);
+                string sourceFolder = dlg.SourceFolder;
+                bool deleteSource = dlg.DeleteSourceAfterImport;
+                bool shred = _config.Settings.SecureShredOnLock;
+
                 VaultConfig.EnsureCoreDirectories();
 
                 string vaultPath = Path.Combine(VaultConfig.VaultsDir, safeName + ".vault");
@@ -967,11 +1202,40 @@ namespace TresorManager
 
                 try
                 {
-                    SetBusy(true, "Erstelle & verschlüssele '" + displayName + "'...");
+                    bool hasSource = !string.IsNullOrWhiteSpace(sourceFolder) && Directory.Exists(sourceFolder);
+                    SetBusy(true, hasSource
+                        ? "Übernehme Dateien & verschlüssele '" + displayName + "'..."
+                        : "Erstelle & verschlüssele '" + displayName + "'...");
+
+                    bool sourceDeleteFailed = false;
                     await Task.Run(() =>
                     {
                         Directory.CreateDirectory(workDir);
-                        VaultCrypto.LockFolder(workDir, vaultPath, pw);
+                        VaultConfig.ApplyHiddenAndNoIndex(workDir, false);
+                        if (hasSource)
+                        {
+                            VaultCrypto.CopyDirectoryContents(sourceFolder, workDir);
+                        }
+                        VaultCrypto.LockFolder(workDir, vaultPath, pw, shred);
+
+                        if (hasSource)
+                        {
+                            // Lock immediately after importing an existing folder so data is protected right away
+                            VaultCrypto.TryDeleteDirectoryWithRetries(workDir, shred);
+                            if (deleteSource)
+                            {
+                                VaultLockHelper.CloseExplorerFolderWindows(sourceFolder);
+                                VaultLockHelper.CloseLockingViewerApps(sourceFolder);
+                                if (!VaultCrypto.TryDeleteDirectoryWithRetries(sourceFolder, shred))
+                                {
+                                    sourceDeleteFailed = true;
+                                }
+                            }
+                            if (_config.Settings.CleanTracesOnLock)
+                            {
+                                VaultLockHelper.CleanWindowsRecentTraces(VaultConfig.CoreRoot);
+                            }
+                        }
                     });
 
                     var entry = _config.AddOrUpdate(displayName, vaultPath, "");
@@ -994,28 +1258,44 @@ namespace TresorManager
 
                     _config.Save();
 
-                    Mutex vaultMutex = null;
-                    try
+                    if (hasSource)
                     {
-                        bool created;
-                        vaultMutex = new Mutex(true, entry.GetMutexName(), out created);
-                        if (!created) { vaultMutex.Dispose(); vaultMutex = null; }
+                        SetBusy(false, "Ordner erfolgreich in verschlüsselten Tresor '" + displayName + "' umgewandelt.");
+                        RefreshList();
+                        if (sourceDeleteFailed)
+                        {
+                            MessageBox.Show(
+                                "Der Tresor '" + displayName + "' wurde sicher verschlüsselt, aber der Originalordner konnte nicht vollständig gelöscht werden (vermutlich ist noch eine Datei darin geöffnet).",
+                                "Hinweis zum Originalordner",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        }
                     }
-                    catch { }
-
-                    _openSessions[vaultPath] = new OpenVaultSession
+                    else
                     {
-                        Entry = entry,
-                        Password = pw,
-                        OpenedAt = DateTime.UtcNow,
-                        ExplorerSeen = false,
-                        IsLocking = false,
-                        VaultMutex = vaultMutex
-                    };
+                        Mutex vaultMutex = null;
+                        try
+                        {
+                            bool created;
+                            vaultMutex = new Mutex(true, entry.GetMutexName(), out created);
+                            if (!created) { vaultMutex.Dispose(); vaultMutex = null; }
+                        }
+                        catch { }
 
-                    VaultLockHelper.FocusOrOpenExplorerFolder(workDir);
-                    SetBusy(false, "Neuer Tresor '" + displayName + "' erstellt und geöffnet.");
-                    RefreshList();
+                        _openSessions[vaultPath] = new OpenVaultSession
+                        {
+                            Entry = entry,
+                            Secret = new ProtectedSessionSecret(pw),
+                            OpenedAt = DateTime.UtcNow,
+                            ExplorerSeen = false,
+                            IsLocking = false,
+                            VaultMutex = vaultMutex
+                        };
+
+                        VaultLockHelper.FocusOrOpenExplorerFolder(workDir);
+                        SetBusy(false, "Neuer Tresor '" + displayName + "' erstellt und geöffnet.");
+                        RefreshList();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1173,8 +1453,9 @@ namespace TresorManager
 
             try
             {
+                bool shred = _config.Settings.SecureShredOnLock;
                 SetBusy(true, "Verschlüssele '" + v.Name + "' mit neuem Passwort...");
-                await Task.Run(() => VaultCrypto.ReencryptVault(v.VaultPath, oldPw, newPw));
+                await Task.Run(() => VaultCrypto.ReencryptVault(v.VaultPath, oldPw, newPw, shred));
                 SetBusy(false, "Passwort für '" + v.Name + "' erfolgreich geändert.");
                 RefreshList();
                 MessageBox.Show("Das Passwort für '" + v.Name + "' wurde sicher geändert.", "Passwort geändert", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1217,73 +1498,78 @@ namespace TresorManager
             }
         }
 
-        private void ImportVaultFromFile()
+        private void ImportVaultFromFile(string preselectedFile)
         {
-            using (var ofd = new OpenFileDialog())
+            string sourceFile = preselectedFile;
+            if (string.IsNullOrWhiteSpace(sourceFile))
             {
-                ofd.Title = "Verschlüsselten Tresor (.vault) importieren";
-                ofd.Filter = "Tresor-Datei (*.vault)|*.vault";
-                ofd.InitialDirectory = GetPreferredDefaultShortcutFolder();
-
-                if (ofd.ShowDialog(this) != DialogResult.OK) return;
-
-                string suggestedName = Path.GetFileNameWithoutExtension(ofd.FileName);
-                string vaultName = ModernDialogs.PromptText(
-                    "Tresor importieren",
-                    "Importiert die verschlüsselte .vault-Datei in den Core-Ordner",
-                    "Name für den importierten Tresor:",
-                    suggestedName,
-                    this,
-                    _appIcon,
-                    (cand) =>
-                    {
-                        string err = VaultConfig.ValidateVaultName(cand);
-                        if (err != null) return err;
-                        string safe = VaultConfig.SanitizeFileName(cand);
-                        string dest = Path.Combine(VaultConfig.VaultsDir, safe + ".vault");
-                        if (_config.FindByName(cand) != null || File.Exists(dest))
-                        {
-                            return "Ein Tresor mit diesem Namen existiert bereits.";
-                        }
-                        return null;
-                    });
-                if (string.IsNullOrWhiteSpace(vaultName)) return;
-
-                // Validate password on imported file so broken/wrong files are caught immediately
-                string verified = ModernDialogs.PromptPassword(
-                    "Tresor prüfen: " + vaultName,
-                    "Passwort der importierten Tresor-Datei eingeben:",
-                    false,
-                    this,
-                    _appIcon,
-                    (cand) =>
-                    {
-                        try
-                        {
-                            return VaultCrypto.VerifyPassword(ofd.FileName, cand) ? null : "Falsches Passwort oder ungültige Tresor-Datei!";
-                        }
-                        catch (Exception ex)
-                        {
-                            return ex.Message;
-                        }
-                    },
-                    "Importieren");
-                if (verified == null) return;
-
-                try
+                using (var ofd = new OpenFileDialog())
                 {
-                    VaultConfig.EnsureCoreDirectories();
-                    string destPath = Path.Combine(VaultConfig.VaultsDir, VaultConfig.SanitizeFileName(vaultName) + ".vault");
-                    File.Copy(ofd.FileName, destPath, false);
-                    _config.AddOrUpdate(vaultName, destPath, "");
-                    _config.Save();
-                    RefreshList();
-                    _statusLabel.Text = "Tresor '" + vaultName + "' erfolgreich importiert.";
+                    ofd.Title = "Verschlüsselten Tresor (.vault) importieren";
+                    ofd.Filter = "Tresor-Datei (*.vault)|*.vault";
+                    ofd.InitialDirectory = GetPreferredDefaultShortcutFolder();
+                    if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                    sourceFile = ofd.FileName;
                 }
-                catch (Exception ex)
+            }
+
+            if (!File.Exists(sourceFile)) return;
+
+            string suggestedName = Path.GetFileNameWithoutExtension(sourceFile);
+            string vaultName = ModernDialogs.PromptText(
+                "Tresor importieren",
+                "Importiert die verschlüsselte .vault-Datei in den Core-Ordner",
+                "Name für den importierten Tresor:",
+                suggestedName,
+                this,
+                _appIcon,
+                (cand) =>
                 {
-                    MessageBox.Show("Fehler beim Importieren: " + ex.Message, "Fehler", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
+                    string err = VaultConfig.ValidateVaultName(cand);
+                    if (err != null) return err;
+                    string safe = VaultConfig.SanitizeFileName(cand);
+                    string dest = Path.Combine(VaultConfig.VaultsDir, safe + ".vault");
+                    if (_config.FindByName(cand) != null || File.Exists(dest))
+                    {
+                        return "Ein Tresor mit diesem Namen existiert bereits.";
+                    }
+                    return null;
+                });
+            if (string.IsNullOrWhiteSpace(vaultName)) return;
+
+            string verified = ModernDialogs.PromptPassword(
+                "Tresor prüfen: " + vaultName,
+                "Passwort der importierten Tresor-Datei eingeben:",
+                false,
+                this,
+                _appIcon,
+                (cand) =>
+                {
+                    try
+                    {
+                        return VaultCrypto.VerifyPassword(sourceFile, cand) ? null : "Falsches Passwort oder ungültige Tresor-Datei!";
+                    }
+                    catch (Exception ex)
+                    {
+                        return ex.Message;
+                    }
+                },
+                "Importieren");
+            if (verified == null) return;
+
+            try
+            {
+                VaultConfig.EnsureCoreDirectories();
+                string destPath = Path.Combine(VaultConfig.VaultsDir, VaultConfig.SanitizeFileName(vaultName) + ".vault");
+                File.Copy(sourceFile, destPath, false);
+                _config.AddOrUpdate(vaultName, destPath, "");
+                _config.Save();
+                RefreshList();
+                _statusLabel.Text = "Tresor '" + vaultName + "' erfolgreich importiert.";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Fehler beim Importieren: " + ex.Message, "Fehler", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -1327,7 +1613,23 @@ namespace TresorManager
 
         private void SystemEvents_SessionEnding(object sender, SessionEndingEventArgs e)
         {
-            LockAllOpenVaultsSynchronously();
+            LockAllOpenVaultsSynchronously(true);
+        }
+
+        private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock && _config.Settings.LockOnSessionLockOrSuspend && _openSessions.Count > 0)
+            {
+                LockAllOpenVaultsSynchronously(true);
+            }
+        }
+
+        private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend && _config.Settings.LockOnSessionLockOrSuspend && _openSessions.Count > 0)
+            {
+                LockAllOpenVaultsSynchronously(true);
+            }
         }
 
         private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
@@ -1336,7 +1638,7 @@ namespace TresorManager
 
             if (e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.TaskManagerClosing)
             {
-                LockAllOpenVaultsSynchronously();
+                LockAllOpenVaultsSynchronously(true);
                 return;
             }
 
@@ -1353,7 +1655,7 @@ namespace TresorManager
             }
             if (res == DialogResult.Yes)
             {
-                LockAllOpenVaultsSynchronously();
+                LockAllOpenVaultsSynchronously(true);
                 if (_openSessions.Count > 0)
                 {
                     e.Cancel = true;
@@ -1371,6 +1673,8 @@ namespace TresorManager
             if (disposing)
             {
                 SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
+                SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+                SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
                 if (_watchTimer != null) _watchTimer.Dispose();
                 if (_headerIconBmp != null) _headerIconBmp.Dispose();
                 if (_rowMenu != null) _rowMenu.Dispose();
