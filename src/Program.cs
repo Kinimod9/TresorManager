@@ -1,9 +1,11 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace TresorManager
 {
@@ -12,22 +14,55 @@ namespace TresorManager
         private readonly VaultEntry _entry;
         private readonly string _password;
         private readonly System.Windows.Forms.Timer _timer;
+        private readonly NotifyIcon _trayIcon;
+        private readonly ContextMenuStrip _trayMenu;
         private readonly DateTime _startedAt;
         private bool _explorerSeen;
         private bool _isLocking;
 
-        public DirectVaultWatcherContext(VaultEntry entry, string password)
+        public DirectVaultWatcherContext(VaultEntry entry, string password, Icon appIcon)
         {
             _entry = entry;
             _password = password;
             _startedAt = DateTime.UtcNow;
 
-            _timer = new System.Windows.Forms.Timer { Interval = 500 };
+            _trayMenu = new ContextMenuStrip();
+            var miOpen = new ToolStripMenuItem("Ordner '" + entry.Name + "' öffnen");
+            miOpen.Font = new Font(miOpen.Font, FontStyle.Bold);
+            miOpen.Click += (s, e) => VaultLockHelper.FocusOrOpenExplorerFolder(_entry.WorkFolderPath);
+
+            var miLock = new ToolStripMenuItem("Jetzt sperren & verschlüsseln");
+            miLock.Click += async (s, e) => await LockAndExitAsync(false);
+
+            _trayMenu.Items.Add(miOpen);
+            _trayMenu.Items.Add(new ToolStripSeparator());
+            _trayMenu.Items.Add(miLock);
+
+            string tipText = "Tresor '" + entry.Name + "' geöffnet (schließt automatisch mit Explorer)";
+            if (tipText.Length > 63) tipText = tipText.Substring(0, 60) + "...";
+
+            _trayIcon = new NotifyIcon
+            {
+                Icon = appIcon ?? SystemIcons.Shield,
+                Text = tipText,
+                ContextMenuStrip = _trayMenu,
+                Visible = true
+            };
+            _trayIcon.DoubleClick += (s, e) => VaultLockHelper.FocusOrOpenExplorerFolder(_entry.WorkFolderPath);
+
+            SystemEvents.SessionEnding += SystemEvents_SessionEnding;
+
+            _timer = new System.Windows.Forms.Timer { Interval = 650 };
             _timer.Tick += Timer_Tick;
             _timer.Start();
         }
 
-        private void Timer_Tick(object sender, EventArgs e)
+        private void SystemEvents_SessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            LockSynchronouslyOnShutdown();
+        }
+
+        private async void Timer_Tick(object sender, EventArgs e)
         {
             if (_isLocking) return;
 
@@ -41,47 +76,89 @@ namespace TresorManager
             bool timedOutWithoutSeeing = !_explorerSeen && (DateTime.UtcNow - _startedAt).TotalSeconds >= 15;
             if (_explorerSeen || timedOutWithoutSeeing)
             {
-                _isLocking = true;
-                _timer.Stop();
+                await LockAndExitAsync(timedOutWithoutSeeing);
+            }
+        }
 
-                if (timedOutWithoutSeeing)
-                {
-                    MessageBox.Show(
-                        "Der Tresor '" + _entry.Name + "' ist geöffnet.\n\nKlicke auf OK, sobald du fertig bist, um den Tresor wieder zu verschlüsseln und zu sperren.",
-                        "Tresor geöffnet: " + _entry.Name,
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                }
+        private async Task LockAndExitAsync(bool showManualReadyPrompt)
+        {
+            if (_isLocking) return;
+            _isLocking = true;
+            _timer.Stop();
 
-                try
+            if (showManualReadyPrompt)
+            {
+                MessageBox.Show(
+                    "Der Tresor '" + _entry.Name + "' ist geöffnet.\n\nKlicke auf OK, sobald du fertig bist, um den Tresor wieder zu verschlüsseln und zu sperren.",
+                    "Tresor geöffnet: " + _entry.Name,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+
+            try
+            {
+                _trayIcon.Text = "Verschlüssele '" + (_entry.Name.Length > 35 ? _entry.Name.Substring(0, 35) : _entry.Name) + "'...";
+
+                bool deleted = await Task.Run(() =>
                 {
                     VaultLockHelper.CloseLockingViewerApps(_entry.WorkFolderPath);
                     VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, _password);
+                    return VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
+                });
 
-                    if (!TresorManager.MainForm.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath))
-                    {
-                        MessageBox.Show(
-                            "Der Tresor '" + _entry.Name + "' wurde sicher gespeichert, aber mindestens eine Datei ist noch von einem anderen Programm (z. B. Browser) blockiert.\n\nBitte schließe das Programm und starte '" + _entry.Name + "' erneut zum Sperren.",
-                            "Datei noch geöffnet",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
-                    }
-                }
-                catch (Exception ex)
+                if (!deleted)
                 {
-                    MessageBox.Show("Fehler beim automatischen Sperren von '" + _entry.Name + "': " + ex.Message, "Tresor Manager", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
-                finally
-                {
-                    ExitThread();
+                    MessageBox.Show(
+                        "Der Tresor '" + _entry.Name + "' wurde sicher gespeichert, aber mindestens eine Datei ist noch von einem anderen Programm (z. B. Browser) blockiert.\n\nBitte schließe das Programm und starte '" + _entry.Name + "' erneut zum Sperren.",
+                        "Datei noch geöffnet",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
                 }
             }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Fehler beim automatischen Sperren von '" + _entry.Name + "': " + ex.Message, "Tresor Manager", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                CleanupAndExit();
+            }
+        }
+
+        private void LockSynchronouslyOnShutdown()
+        {
+            if (_isLocking) return;
+            _isLocking = true;
+            _timer.Stop();
+            try
+            {
+                if (Directory.Exists(_entry.WorkFolderPath))
+                {
+                    VaultLockHelper.CloseLockingViewerApps(_entry.WorkFolderPath);
+                    VaultCrypto.LockFolder(_entry.WorkFolderPath, _entry.VaultPath, _password);
+                    VaultCrypto.TryDeleteDirectoryWithRetries(_entry.WorkFolderPath);
+                }
+            }
+            catch { }
+            finally
+            {
+                CleanupAndExit();
+            }
+        }
+
+        private void CleanupAndExit()
+        {
+            SystemEvents.SessionEnding -= SystemEvents_SessionEnding;
+            try { _timer.Dispose(); } catch { }
+            try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
+            try { _trayMenu.Dispose(); } catch { }
+            ExitThread();
         }
     }
 
     public static class Program
     {
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
         [STAThread]
@@ -104,7 +181,10 @@ namespace TresorManager
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show("Tresor Manager läuft bereits.", "Tresor Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (!VaultLockHelper.BringExistingWindowToFront("Tresor Manager"))
+                    {
+                        MessageBox.Show("Tresor Manager läuft bereits.", "Tresor Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                     return;
                 }
                 Application.Run(new MainForm(appIcon));
@@ -125,48 +205,72 @@ namespace TresorManager
                     try { return new Icon(p); } catch { }
                 }
             }
+            try
+            {
+                return Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch { }
             return null;
         }
 
         private static void RunDirectVaultMode(string vaultName, Icon appIcon)
         {
-            string mutexName = "TresorManager_Vault_" + VaultConfig.SanitizeFileName(vaultName).ToLowerInvariant();
+            var cfg = VaultConfig.Load();
+            var entry = cfg.FindByName(vaultName);
+
+            if (entry == null || !File.Exists(entry.VaultPath))
+            {
+                MessageBox.Show("Der Tresor '" + vaultName + "' wurde nicht gefunden.", "Tresor Manager", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            string mutexName = entry.GetMutexName();
             bool createdNew;
             using (var mutex = new Mutex(true, mutexName, out createdNew))
             {
-                var cfg = VaultConfig.Load();
-                var entry = cfg.FindByName(vaultName);
-
-                if (entry == null || !File.Exists(entry.VaultPath))
-                {
-                    MessageBox.Show("Der Tresor '" + vaultName + "' wurde nicht gefunden.", "Tresor Manager", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
-                }
-
                 if (!createdNew)
                 {
                     if (Directory.Exists(entry.WorkFolderPath))
                     {
-                        Process.Start("explorer.exe", "\"" + entry.WorkFolderPath + "\"");
+                        VaultLockHelper.FocusOrOpenExplorerFolder(entry.WorkFolderPath);
                     }
                     return;
                 }
 
+                // If folder already exists on disk (e.g. left open after crash/reboot)
                 if (Directory.Exists(entry.WorkFolderPath))
                 {
-                    string lockPw = MainForm.PromptPassword(
+                    if (VaultLockHelper.IsExplorerFolderOpen(entry.WorkFolderPath))
+                    {
+                        VaultLockHelper.FocusOrOpenExplorerFolder(entry.WorkFolderPath);
+                        return;
+                    }
+
+                    string lockPw = ModernDialogs.PromptPassword(
                         "Tresor sperren: " + entry.Name,
-                        "Der Tresor '" + entry.Name + "' ist noch geöffnet. Passwort zum Sperren eingeben:",
+                        "Der Tresor '" + entry.Name + "' war noch geöffnet. Passwort zum Sperren bestätigen:",
                         false,
                         null,
-                        appIcon);
+                        appIcon,
+                        (cand) =>
+                        {
+                            try
+                            {
+                                return VaultCrypto.VerifyPassword(entry.VaultPath, cand) ? null : "Falsches Passwort!";
+                            }
+                            catch (Exception ex)
+                            {
+                                return ex.Message;
+                            }
+                        },
+                        "Sperren");
                     if (lockPw == null) return;
 
                     try
                     {
                         VaultLockHelper.CloseLockingViewerApps(entry.WorkFolderPath);
                         VaultCrypto.LockFolder(entry.WorkFolderPath, entry.VaultPath, lockPw);
-                        if (!MainForm.TryDeleteDirectoryWithRetries(entry.WorkFolderPath))
+                        if (!VaultCrypto.TryDeleteDirectoryWithRetries(entry.WorkFolderPath))
                         {
                             MessageBox.Show(
                                 "Der Tresor '" + entry.Name + "' wurde gespeichert, aber eine Datei ist noch geöffnet/blockiert.\nBitte schließe das Programm und starte erneut.",
@@ -183,7 +287,7 @@ namespace TresorManager
                 }
 
                 string validPw = null;
-                MainForm.PromptPassword(
+                ModernDialogs.PromptPassword(
                     "Tresor öffnen: " + entry.Name,
                     "Passwort für '" + entry.Name + "' eingeben:",
                     false,
@@ -201,11 +305,12 @@ namespace TresorManager
                         {
                             return ex.Message;
                         }
-                    });
+                    },
+                    "Entsperren");
                 if (validPw == null) return;
 
-                Process.Start("explorer.exe", "\"" + entry.WorkFolderPath + "\"");
-                Application.Run(new DirectVaultWatcherContext(entry, validPw));
+                VaultLockHelper.FocusOrOpenExplorerFolder(entry.WorkFolderPath);
+                Application.Run(new DirectVaultWatcherContext(entry, validPw, appIcon));
             }
         }
     }

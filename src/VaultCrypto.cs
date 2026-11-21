@@ -3,13 +3,19 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace TresorManager
 {
     public static class VaultCrypto
     {
         private static readonly byte[] MagicBytes = Encoding.ASCII.GetBytes("K9VT1");
+        private const int SaltLength = 16;
+        private const int IvLength = 16;
+        private const int HmacLength = 32;
+        private const int HeaderLength = 5 + SaltLength + IvLength; // 37 bytes
         private const int Iterations = 300000;
+        private const int BufferSize = 65536;
 
         private static void DeriveKeys(string password, byte[] salt, out byte[] aesKey, out byte[] hmacKey)
         {
@@ -34,28 +40,127 @@ namespace TresorManager
 
         public static void LockFolder(string folderPath, string outVaultPath, string password)
         {
-            string tempZip = Path.Combine(Path.GetTempPath(), "k9vault_" + Guid.NewGuid().ToString("N") + ".zip");
-            string tempVault = outVaultPath + ".tmp";
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            {
+                throw new DirectoryNotFoundException("Arbeitsordner nicht gefunden: " + folderPath);
+            }
+
+            string outDir = Path.GetDirectoryName(outVaultPath);
+            if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
+            {
+                Directory.CreateDirectory(outDir);
+            }
+
+            string tempRoot = Directory.Exists(VaultConfig.CoreRoot) ? VaultConfig.CoreRoot : Path.GetTempPath();
+            string tempZip = Path.Combine(tempRoot, ".tmp_zip_" + Guid.NewGuid().ToString("N") + ".zip");
 
             try
             {
                 ZipFile.CreateFromDirectory(folderPath, tempZip, CompressionLevel.Optimal, false);
-                byte[] plainBytes = File.ReadAllBytes(tempZip);
+                EncryptFileToVault(tempZip, outVaultPath, password);
+            }
+            finally
+            {
+                SafeDeleteFile(tempZip);
+            }
+        }
 
-                byte[] salt = new byte[16];
-                byte[] iv = new byte[16];
-                using (var rng = RandomNumberGenerator.Create())
-                {
-                    rng.GetBytes(salt);
-                    rng.GetBytes(iv);
-                }
+        public static bool VerifyPassword(string inVaultPath, string password)
+        {
+            using (var fs = File.Open(inVaultPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] salt, iv;
+                long cipherLen;
+                ReadAndValidateHeader(fs, out salt, out iv, out cipherLen);
 
                 byte[] aesKey, hmacKey;
                 DeriveKeys(password, salt, out aesKey, out hmacKey);
-
-                byte[] cipherBytes;
                 try
                 {
+                    return VerifyStreamHmac(fs, salt, iv, cipherLen, hmacKey);
+                }
+                finally
+                {
+                    Array.Clear(aesKey, 0, aesKey.Length);
+                    Array.Clear(hmacKey, 0, hmacKey.Length);
+                }
+            }
+        }
+
+        public static void UnlockFolder(string inVaultPath, string folderPath, string password)
+        {
+            string tempRoot = Directory.Exists(VaultConfig.CoreRoot) ? VaultConfig.CoreRoot : Path.GetTempPath();
+            string tempZip = Path.Combine(tempRoot, ".tmp_dec_" + Guid.NewGuid().ToString("N") + ".zip");
+            bool createdFolder = !Directory.Exists(folderPath);
+
+            try
+            {
+                DecryptVaultToFile(inVaultPath, tempZip, password);
+
+                if (!Directory.Exists(folderPath))
+                {
+                    Directory.CreateDirectory(folderPath);
+                }
+                ExtractZipSafely(tempZip, folderPath);
+            }
+            catch
+            {
+                if (createdFolder && Directory.Exists(folderPath))
+                {
+                    TryDeleteDirectoryWithRetries(folderPath);
+                }
+                throw;
+            }
+            finally
+            {
+                SafeDeleteFile(tempZip);
+            }
+        }
+
+        public static void ReencryptVault(string vaultPath, string oldPassword, string newPassword)
+        {
+            string tempRoot = Directory.Exists(VaultConfig.CoreRoot) ? VaultConfig.CoreRoot : Path.GetTempPath();
+            string tempZip = Path.Combine(tempRoot, ".tmp_reenc_" + Guid.NewGuid().ToString("N") + ".zip");
+
+            try
+            {
+                DecryptVaultToFile(vaultPath, tempZip, oldPassword);
+                EncryptFileToVault(tempZip, vaultPath, newPassword);
+            }
+            finally
+            {
+                SafeDeleteFile(tempZip);
+            }
+        }
+
+        private static void EncryptFileToVault(string plainFilePath, string outVaultPath, string password)
+        {
+            string tempVault = outVaultPath + ".tmp_" + Guid.NewGuid().ToString("N");
+            byte[] salt = new byte[SaltLength];
+            byte[] iv = new byte[IvLength];
+
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(salt);
+                rng.GetBytes(iv);
+            }
+
+            byte[] aesKey, hmacKey;
+            DeriveKeys(password, salt, out aesKey, out hmacKey);
+
+            try
+            {
+                using (var outFs = File.Open(tempVault, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var hmac = new HMACSHA256(hmacKey))
+                {
+                    outFs.Write(MagicBytes, 0, MagicBytes.Length);
+                    outFs.Write(salt, 0, salt.Length);
+                    outFs.Write(iv, 0, iv.Length);
+
+                    hmac.TransformBlock(MagicBytes, 0, MagicBytes.Length, null, 0);
+                    hmac.TransformBlock(salt, 0, salt.Length, null, 0);
+                    hmac.TransformBlock(iv, 0, iv.Length, null, 0);
+
                     using (var aes = Aes.Create())
                     {
                         aes.KeySize = 256;
@@ -64,37 +169,83 @@ namespace TresorManager
                         aes.Key = aesKey;
                         aes.IV = iv;
 
-                        using (var enc = aes.CreateEncryptor())
+                        using (var tee = new HmacTeeWriteStream(outFs, hmac))
+                        using (var crypto = new CryptoStream(tee, aes.CreateEncryptor(), CryptoStreamMode.Write))
+                        using (var inFs = File.Open(plainFilePath, FileMode.Open, FileAccess.Read, FileShare.None))
                         {
-                            cipherBytes = enc.TransformFinalBlock(plainBytes, 0, plainBytes.Length);
+                            byte[] buffer = new byte[BufferSize];
+                            int read;
+                            while ((read = inFs.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                crypto.Write(buffer, 0, read);
+                            }
+                            crypto.FlushFinalBlock();
+                            Array.Clear(buffer, 0, buffer.Length);
                         }
                     }
 
-                    int payloadLen = MagicBytes.Length + salt.Length + iv.Length + cipherBytes.Length;
-                    byte[] payload = new byte[payloadLen];
-                    int offset = 0;
-                    Buffer.BlockCopy(MagicBytes, 0, payload, offset, MagicBytes.Length); offset += MagicBytes.Length;
-                    Buffer.BlockCopy(salt, 0, payload, offset, salt.Length); offset += salt.Length;
-                    Buffer.BlockCopy(iv, 0, payload, offset, iv.Length); offset += iv.Length;
-                    Buffer.BlockCopy(cipherBytes, 0, payload, offset, cipherBytes.Length);
+                    hmac.TransformFinalBlock(new byte[0], 0, 0);
+                    byte[] tag = hmac.Hash;
+                    outFs.Write(tag, 0, tag.Length);
+                    outFs.Flush(true);
+                }
 
-                    byte[] tag;
-                    using (var hmac = new HMACSHA256(hmacKey))
+                ReplaceFileSafely(tempVault, outVaultPath);
+            }
+            catch
+            {
+                SafeDeleteFile(tempVault);
+                throw;
+            }
+            finally
+            {
+                Array.Clear(aesKey, 0, aesKey.Length);
+                Array.Clear(hmacKey, 0, hmacKey.Length);
+            }
+        }
+
+        private static void DecryptVaultToFile(string inVaultPath, string outPlainPath, string password)
+        {
+            using (var fs = File.Open(inVaultPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] salt, iv;
+                long cipherLen;
+                ReadAndValidateHeader(fs, out salt, out iv, out cipherLen);
+
+                byte[] aesKey, hmacKey;
+                DeriveKeys(password, salt, out aesKey, out hmacKey);
+
+                try
+                {
+                    if (!VerifyStreamHmac(fs, salt, iv, cipherLen, hmacKey))
                     {
-                        tag = hmac.ComputeHash(payload);
+                        throw new UnauthorizedAccessException("Falsches Passwort!");
                     }
 
-                    using (var fs = File.Open(tempVault, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        fs.Write(payload, 0, payload.Length);
-                        fs.Write(tag, 0, tag.Length);
-                    }
+                    fs.Seek(HeaderLength, SeekOrigin.Begin);
 
-                    if (File.Exists(outVaultPath))
+                    using (var aes = Aes.Create())
                     {
-                        File.Delete(outVaultPath);
+                        aes.KeySize = 256;
+                        aes.Mode = CipherMode.CBC;
+                        aes.Padding = PaddingMode.PKCS7;
+                        aes.Key = aesKey;
+                        aes.IV = iv;
+
+                        using (var sub = new BoundedReadStream(fs, cipherLen))
+                        using (var crypto = new CryptoStream(sub, aes.CreateDecryptor(), CryptoStreamMode.Read))
+                        using (var outFs = File.Open(outPlainPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buffer = new byte[BufferSize];
+                            int read;
+                            while ((read = crypto.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                outFs.Write(buffer, 0, read);
+                            }
+                            outFs.Flush(true);
+                            Array.Clear(buffer, 0, buffer.Length);
+                        }
                     }
-                    File.Move(tempVault, outVaultPath);
                 }
                 finally
                 {
@@ -102,102 +253,288 @@ namespace TresorManager
                     Array.Clear(hmacKey, 0, hmacKey.Length);
                 }
             }
-            finally
-            {
-                try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
-                try { if (File.Exists(tempVault)) File.Delete(tempVault); } catch { }
-            }
         }
 
-        public static void UnlockFolder(string inVaultPath, string folderPath, string password)
+        private static void ReadAndValidateHeader(FileStream fs, out byte[] salt, out byte[] iv, out long cipherLen)
         {
-            byte[] all = File.ReadAllBytes(inVaultPath);
-            int minLen = MagicBytes.Length + 16 + 16 + 16 + 32;
-            if (all.Length < minLen)
+            long minLen = HeaderLength + 16 + HmacLength;
+            if (fs.Length < minLen)
             {
                 throw new InvalidDataException("Tresor-Datei ist beschädigt oder ungültig.");
             }
 
+            fs.Seek(0, SeekOrigin.Begin);
+            byte[] magic = ReadExact(fs, MagicBytes.Length);
             for (int i = 0; i < MagicBytes.Length; i++)
             {
-                if (all[i] != MagicBytes[i])
+                if (magic[i] != MagicBytes[i])
                 {
                     throw new InvalidDataException("Unbekanntes Tresor-Format.");
                 }
             }
 
-            int payloadLen = all.Length - 32;
-            byte[] payload = new byte[payloadLen];
-            byte[] tag = new byte[32];
-            Buffer.BlockCopy(all, 0, payload, 0, payloadLen);
-            Buffer.BlockCopy(all, payloadLen, tag, 0, 32);
+            salt = ReadExact(fs, SaltLength);
+            iv = ReadExact(fs, IvLength);
+            cipherLen = fs.Length - HeaderLength - HmacLength;
 
-            int offset = MagicBytes.Length;
-            byte[] salt = new byte[16];
-            byte[] iv = new byte[16];
-            Buffer.BlockCopy(payload, offset, salt, 0, 16); offset += 16;
-            Buffer.BlockCopy(payload, offset, iv, 0, 16); offset += 16;
+            if (cipherLen <= 0 || (cipherLen % 16) != 0)
+            {
+                throw new InvalidDataException("Tresor-Datei hat eine ungültige Blocklänge.");
+            }
+        }
 
-            int cipherLen = payloadLen - offset;
-            byte[] cipherBytes = new byte[cipherLen];
-            Buffer.BlockCopy(payload, offset, cipherBytes, 0, cipherLen);
+        private static bool VerifyStreamHmac(FileStream fs, byte[] salt, byte[] iv, long cipherLen, byte[] hmacKey)
+        {
+            fs.Seek(HeaderLength, SeekOrigin.Begin);
+            byte[] expectedTag;
+            using (var hmac = new HMACSHA256(hmacKey))
+            {
+                hmac.TransformBlock(MagicBytes, 0, MagicBytes.Length, null, 0);
+                hmac.TransformBlock(salt, 0, salt.Length, null, 0);
+                hmac.TransformBlock(iv, 0, iv.Length, null, 0);
 
-            byte[] aesKey, hmacKey;
-            DeriveKeys(password, salt, out aesKey, out hmacKey);
+                byte[] buffer = new byte[BufferSize];
+                long remaining = cipherLen;
+                while (remaining > 0)
+                {
+                    int toRead = (int)Math.Min(buffer.Length, remaining);
+                    int read = fs.Read(buffer, 0, toRead);
+                    if (read <= 0)
+                    {
+                        throw new EndOfStreamException("Unerwartetes Ende der Tresor-Datei.");
+                    }
+                    hmac.TransformBlock(buffer, 0, read, null, 0);
+                    remaining -= read;
+                }
+                hmac.TransformFinalBlock(new byte[0], 0, 0);
+                expectedTag = hmac.Hash;
+            }
 
+            byte[] fileTag = ReadExact(fs, HmacLength);
+            int diff = 0;
+            for (int i = 0; i < HmacLength; i++)
+            {
+                diff |= (fileTag[i] ^ expectedTag[i]);
+            }
+            return diff == 0;
+        }
+
+        private static byte[] ReadExact(Stream s, int count)
+        {
+            byte[] buf = new byte[count];
+            int total = 0;
+            while (total < count)
+            {
+                int r = s.Read(buf, total, count - total);
+                if (r <= 0) throw new EndOfStreamException("Unerwartetes Dateiende.");
+                total += r;
+            }
+            return buf;
+        }
+
+        private static void ExtractZipSafely(string zipPath, string destinationDir)
+        {
+            string fullDest = Path.GetFullPath(destinationDir);
+            if (!fullDest.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+            {
+                fullDest += Path.DirectorySeparatorChar;
+            }
+
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    string targetPath = Path.GetFullPath(Path.Combine(fullDest, entry.FullName));
+                    if (!targetPath.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException("Ungültiger Pfad im Archiv erkannt (Zip-Slip-Schutz).");
+                    }
+
+                    if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
+                    {
+                        Directory.CreateDirectory(targetPath);
+                    }
+                    else
+                    {
+                        string parent = Path.GetDirectoryName(targetPath);
+                        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+                        {
+                            Directory.CreateDirectory(parent);
+                        }
+                        entry.ExtractToFile(targetPath, true);
+                    }
+                }
+            }
+        }
+
+        private static void ReplaceFileSafely(string sourceTempFile, string destinationFile)
+        {
+            if (!File.Exists(destinationFile))
+            {
+                File.Move(sourceTempFile, destinationFile);
+                return;
+            }
+
+            string backupPath = destinationFile + ".bak_" + Guid.NewGuid().ToString("N");
             try
             {
-                byte[] expectedTag;
-                using (var hmac = new HMACSHA256(hmacKey))
+                File.Replace(sourceTempFile, destinationFile, backupPath, true);
+                SafeDeleteFile(backupPath);
+            }
+            catch
+            {
+                if (!File.Exists(destinationFile) && File.Exists(backupPath))
                 {
-                    expectedTag = hmac.ComputeHash(payload);
+                    try { File.Move(backupPath, destinationFile); } catch { }
                 }
+                SafeDeleteFile(backupPath);
+                throw;
+            }
+        }
 
-                int diff = 0;
-                for (int i = 0; i < 32; i++)
-                {
-                    diff |= (tag[i] ^ expectedTag[i]);
-                }
-                if (diff != 0)
-                {
-                    throw new UnauthorizedAccessException("Falsches Passwort!");
-                }
-
-                byte[] plainBytes;
-                using (var aes = Aes.Create())
-                {
-                    aes.KeySize = 256;
-                    aes.Mode = CipherMode.CBC;
-                    aes.Padding = PaddingMode.PKCS7;
-                    aes.Key = aesKey;
-                    aes.IV = iv;
-
-                    using (var dec = aes.CreateDecryptor())
-                    {
-                        plainBytes = dec.TransformFinalBlock(cipherBytes, 0, cipherBytes.Length);
-                    }
-                }
-
-                string tempZip = Path.Combine(Path.GetTempPath(), "k9vault_dec_" + Guid.NewGuid().ToString("N") + ".zip");
+        public static bool TryDeleteDirectoryWithRetries(string dirPath)
+        {
+            for (int i = 0; i < 4; i++)
+            {
                 try
                 {
-                    File.WriteAllBytes(tempZip, plainBytes);
-                    if (!Directory.Exists(folderPath))
-                    {
-                        Directory.CreateDirectory(folderPath);
-                    }
-                    ZipFile.ExtractToDirectory(tempZip, folderPath);
+                    if (!Directory.Exists(dirPath)) return true;
+                    NormalizeAttributes(dirPath);
+                    Directory.Delete(dirPath, true);
+                    return true;
                 }
-                finally
+                catch
                 {
-                    try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+                    if (i < 3) Thread.Sleep(450);
                 }
             }
-            finally
+            return !Directory.Exists(dirPath);
+        }
+
+        private static void NormalizeAttributes(string dirPath)
+        {
+            try
             {
-                Array.Clear(aesKey, 0, aesKey.Length);
-                Array.Clear(hmacKey, 0, hmacKey.Length);
+                var rootInfo = new DirectoryInfo(dirPath);
+                if ((rootInfo.Attributes & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System)) != 0)
+                {
+                    rootInfo.Attributes = FileAttributes.Normal;
+                }
+
+                foreach (string file in Directory.GetFiles(dirPath, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        var attrs = File.GetAttributes(file);
+                        if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System)) != 0)
+                        {
+                            File.SetAttributes(file, FileAttributes.Normal);
+                        }
+                    }
+                    catch { }
+                }
+
+                foreach (string dir in Directory.GetDirectories(dirPath, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        var di = new DirectoryInfo(dir);
+                        if ((di.Attributes & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System)) != 0)
+                        {
+                            di.Attributes = FileAttributes.Normal;
+                        }
+                    }
+                    catch { }
+                }
             }
+            catch { }
+        }
+
+        private static void SafeDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    File.SetAttributes(path, FileAttributes.Normal);
+                    File.Delete(path);
+                }
+            }
+            catch { }
+        }
+
+        private sealed class HmacTeeWriteStream : Stream
+        {
+            private readonly Stream _inner;
+            private readonly HashAlgorithm _hmac;
+
+            public HmacTeeWriteStream(Stream inner, HashAlgorithm hmac)
+            {
+                _inner = inner;
+                _hmac = hmac;
+            }
+
+            public override bool CanRead { get { return false; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return true; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position
+            {
+                get { throw new NotSupportedException(); }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override void Flush()
+            {
+                _inner.Flush();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                if (count <= 0) return;
+                _inner.Write(buffer, offset, count);
+                _hmac.TransformBlock(buffer, offset, count, null, 0);
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+        }
+
+        private sealed class BoundedReadStream : Stream
+        {
+            private readonly Stream _inner;
+            private long _remaining;
+
+            public BoundedReadStream(Stream inner, long length)
+            {
+                _inner = inner;
+                _remaining = length;
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position
+            {
+                get { throw new NotSupportedException(); }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (_remaining <= 0) return 0;
+                int toRead = (int)Math.Min(count, _remaining);
+                int read = _inner.Read(buffer, offset, toRead);
+                _remaining -= read;
+                return read;
+            }
+
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
         }
     }
 }

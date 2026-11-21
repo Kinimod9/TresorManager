@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace TresorManager
 {
@@ -42,26 +43,72 @@ namespace TresorManager
         [DllImport("rstrtmgr.dll")]
         private static extern int RmGetList(uint dwSessionHandle, out uint pnProcInfoNeeded, ref uint pnProcInfo, [In, Out] RM_PROCESS_INFO[] rgAffectedApps, ref uint lpdwRebootReasons);
 
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowTextLength(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private const int SW_RESTORE = 9;
+        private const int SW_SHOW = 5;
+
         private static readonly HashSet<string> ProtectedProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "explorer", "chrome", "msedge", "firefox", "brave", "opera",
-            "dwm", "csrss", "svchost", "searchindexer", "searchprotocolhost",
+            "explorer", "chrome", "msedge", "firefox", "brave", "opera", "vivaldi",
+            "dwm", "csrss", "svchost", "searchindexer", "searchprotocolhost", "msmpeng",
             "powershell", "pwsh", "windowsterminal", "cmd", "tresormanager"
         };
 
         private static readonly HashSet<string> ForceKillViewers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "photos", "photosapp", "microsoft.photos", "vlc", "wmplayer", "mspaint", "i_view64", "i_view32"
+            "photos", "photosapp", "microsoft.photos", "photosservice",
+            "microsoft.media.player", "vlc", "wmplayer", "mspaint",
+            "i_view64", "i_view32", "sumatrapdf", "quicklook"
         };
 
         public static int[] GetLockingPids(string[] files)
         {
             if (files == null || files.Length == 0) return new int[0];
+            var allPids = new HashSet<int>();
+
+            const int batchSize = 200;
+            for (int start = 0; start < files.Length; start += batchSize)
+            {
+                int len = Math.Min(batchSize, files.Length - start);
+                string[] batch = new string[len];
+                Array.Copy(files, start, batch, 0, len);
+                CollectLockingPidsBatch(batch, allPids);
+            }
+
+            int[] arr = new int[allPids.Count];
+            allPids.CopyTo(arr);
+            return arr;
+        }
+
+        private static void CollectLockingPidsBatch(string[] files, HashSet<int> pids)
+        {
             uint handle;
-            if (RmStartSession(out handle, 0, Guid.NewGuid().ToString("N")) != 0) return new int[0];
+            if (RmStartSession(out handle, 0, Guid.NewGuid().ToString("N")) != 0) return;
             try
             {
-                if (RmRegisterResources(handle, (uint)files.Length, files, 0, null, 0, null) != 0) return new int[0];
+                if (RmRegisterResources(handle, (uint)files.Length, files, 0, null, 0, null) != 0) return;
                 uint needed = 0, count = 0, reasons = 0;
                 int res = RmGetList(handle, out needed, ref count, null, ref reasons);
                 if (res == 234 && needed > 0)
@@ -70,15 +117,14 @@ namespace TresorManager
                     count = needed;
                     if (RmGetList(handle, out needed, ref count, infos, ref reasons) == 0)
                     {
-                        var pids = new HashSet<int>();
-                        for (int i = 0; i < count; i++) pids.Add(infos[i].Process.dwProcessId);
-                        int[] arr = new int[pids.Count];
-                        pids.CopyTo(arr);
-                        return arr;
+                        for (int i = 0; i < count; i++)
+                        {
+                            pids.Add(infos[i].Process.dwProcessId);
+                        }
                     }
                 }
-                return new int[0];
             }
+            catch { }
             finally
             {
                 RmEndSession(handle);
@@ -130,24 +176,57 @@ namespace TresorManager
 
         public static bool IsExplorerFolderOpen(string folderPath)
         {
+            IntPtr dummy;
+            return TryFindExplorerWindow(folderPath, out dummy);
+        }
+
+        public static void FocusOrOpenExplorerFolder(string folderPath)
+        {
+            IntPtr hwnd;
+            if (TryFindExplorerWindow(folderPath, out hwnd) && hwnd != IntPtr.Zero)
+            {
+                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+                else ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+                return;
+            }
+
+            Process.Start("explorer.exe", "\"" + folderPath + "\"");
+        }
+
+        private static bool TryFindExplorerWindow(string folderPath, out IntPtr foundHwnd)
+        {
+            foundHwnd = IntPtr.Zero;
+            if (string.IsNullOrWhiteSpace(folderPath)) return false;
+
             string target = Path.GetFullPath(folderPath).TrimEnd('\\');
             Type shellType = Type.GetTypeFromProgID("Shell.Application");
             if (shellType == null) return false;
 
             object shell = null;
+            object windowsObj = null;
             try
             {
                 shell = Activator.CreateInstance(shellType);
                 dynamic dynShell = shell;
-                dynamic windows = dynShell.Windows();
+                windowsObj = dynShell.Windows();
+                if (windowsObj == null) return false;
+
+                dynamic windows = windowsObj;
                 int count = (int)windows.Count;
 
                 for (int i = 0; i < count; i++)
                 {
+                    object winObj = null;
+                    object docObj = null;
+                    object folderObj = null;
+                    object selfObj = null;
                     try
                     {
-                        dynamic win = windows.Item(i);
-                        if (win == null) continue;
+                        winObj = windows.Item(i);
+                        if (winObj == null) continue;
+                        dynamic win = winObj;
+
                         string fullName = (string)win.FullName;
                         if (string.IsNullOrEmpty(fullName) ||
                             !fullName.EndsWith("explorer.exe", StringComparison.OrdinalIgnoreCase))
@@ -155,28 +234,81 @@ namespace TresorManager
                             continue;
                         }
 
-                        string loc = (string)win.Document.Folder.Self.Path;
+                        docObj = win.Document;
+                        if (docObj == null) continue;
+                        folderObj = ((dynamic)docObj).Folder;
+                        if (folderObj == null) continue;
+                        selfObj = ((dynamic)folderObj).Self;
+                        if (selfObj == null) continue;
+
+                        string loc = (string)((dynamic)selfObj).Path;
                         if (string.IsNullOrEmpty(loc)) continue;
 
                         string norm = Path.GetFullPath(loc).TrimEnd('\\');
                         if (norm.Equals(target, StringComparison.OrdinalIgnoreCase) ||
                             norm.StartsWith(target + "\\", StringComparison.OrdinalIgnoreCase))
                         {
+                            try { foundHwnd = new IntPtr((long)win.HWND); } catch { }
                             return true;
                         }
                     }
                     catch { }
+                    finally
+                    {
+                        ReleaseCom(selfObj);
+                        ReleaseCom(folderObj);
+                        ReleaseCom(docObj);
+                        ReleaseCom(winObj);
+                    }
                 }
             }
             catch { }
             finally
             {
-                if (shell != null && Marshal.IsComObject(shell))
-                {
-                    Marshal.ReleaseComObject(shell);
-                }
+                ReleaseCom(windowsObj);
+                ReleaseCom(shell);
             }
             return false;
+        }
+
+        public static bool BringExistingWindowToFront(string titlePrefix)
+        {
+            IntPtr matched = IntPtr.Zero;
+            EnumWindows((hWnd, lParam) =>
+            {
+                if (!IsWindowVisible(hWnd)) return true;
+                int len = GetWindowTextLength(hWnd);
+                if (len <= 0) return true;
+                var sb = new StringBuilder(len + 1);
+                GetWindowText(hWnd, sb, sb.Capacity);
+                if (sb.ToString().StartsWith(titlePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = hWnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (matched != IntPtr.Zero)
+            {
+                if (IsIconic(matched)) ShowWindow(matched, SW_RESTORE);
+                else ShowWindow(matched, SW_SHOW);
+                SetForegroundWindow(matched);
+                return true;
+            }
+            return false;
+        }
+
+        private static void ReleaseCom(object obj)
+        {
+            try
+            {
+                if (obj != null && Marshal.IsComObject(obj))
+                {
+                    Marshal.ReleaseComObject(obj);
+                }
+            }
+            catch { }
         }
     }
 }

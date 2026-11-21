@@ -17,13 +17,7 @@ if (-not (Test-Path $csc)) {
 
 $outExe = Join-Path $distDir "TresorManager.exe"
 $icoPath = Join-Path $root "vault-icon.ico"
-$sources = @(
-    (Join-Path $root "src\Program.cs"),
-    (Join-Path $root "src\VaultCrypto.cs"),
-    (Join-Path $root "src\VaultLockHelper.cs"),
-    (Join-Path $root "src\VaultConfig.cs"),
-    (Join-Path $root "src\MainForm.cs")
-)
+$sources = Get-ChildItem -Path (Join-Path $root "src") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName }
 
 $args = @(
     "/nologo",

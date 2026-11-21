@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -20,10 +21,23 @@ namespace TresorManager
                 return Path.Combine(VaultConfig.WorkRootDir, stem);
             }
         }
+
+        public string GetMutexName()
+        {
+            string stem = Path.GetFileNameWithoutExtension(VaultPath);
+            return "TresorManager_Vault_" + VaultConfig.SanitizeFileName(stem).ToLowerInvariant();
+        }
     }
 
     public class VaultConfig
     {
+        private static readonly HashSet<string> ReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+
         public static string CoreRoot
         {
             get
@@ -156,6 +170,7 @@ namespace TresorManager
             }
 
             DiscoverInDir(cfg, VaultsDir);
+            cfg.Vaults.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
             cfg.Save();
             return cfg;
         }
@@ -176,9 +191,10 @@ namespace TresorManager
         public VaultEntry FindByName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return null;
+            string trimmed = name.Trim();
             foreach (var v in Vaults)
             {
-                if (string.Equals(v.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(v.Name, trimmed, StringComparison.OrdinalIgnoreCase))
                 {
                     return v;
                 }
@@ -236,7 +252,7 @@ namespace TresorManager
             }
 
             string targetExe = File.Exists(CoreExePath) ? CoreExePath : Application.ExecutablePath;
-            string iconLoc = (File.Exists(IconPath) ? IconPath : Application.ExecutablePath) + ",0";
+            string iconLoc = (File.Exists(IconPath) ? IconPath : targetExe) + ",0";
 
             Type wshType = Type.GetTypeFromProgID("WScript.Shell");
             if (wshType == null)
@@ -245,11 +261,13 @@ namespace TresorManager
             }
 
             object wsh = null;
+            object scObj = null;
             try
             {
                 wsh = Activator.CreateInstance(wshType);
                 dynamic dynWsh = wsh;
-                dynamic sc = dynWsh.CreateShortcut(lnkPath);
+                scObj = dynWsh.CreateShortcut(lnkPath);
+                dynamic sc = scObj;
                 sc.TargetPath = targetExe;
                 sc.Arguments = "--vault \"" + entry.Name.Replace("\"", "") + "\"";
                 sc.WorkingDirectory = CoreRoot;
@@ -259,10 +277,8 @@ namespace TresorManager
             }
             finally
             {
-                if (wsh != null && System.Runtime.InteropServices.Marshal.IsComObject(wsh))
-                {
-                    System.Runtime.InteropServices.Marshal.ReleaseComObject(wsh);
-                }
+                if (scObj != null && Marshal.IsComObject(scObj)) Marshal.ReleaseComObject(scObj);
+                if (wsh != null && Marshal.IsComObject(wsh)) Marshal.ReleaseComObject(wsh);
             }
 
             entry.ShortcutPath = lnkPath;
@@ -300,14 +316,49 @@ namespace TresorManager
             catch { }
         }
 
-        public static string SanitizeFileName(string name)
+        public static string ValidateVaultName(string name)
         {
-            if (string.IsNullOrEmpty(name)) return "Tresor";
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return "Bitte gib einen Namen ein.";
+            }
+            string trimmed = name.Trim();
+            if (trimmed == "." || trimmed == "..")
+            {
+                return "Ungültiger Ordnername.";
+            }
+            if (trimmed.Length > 80)
+            {
+                return "Der Name darf maximal 80 Zeichen lang sein.";
+            }
             foreach (char c in Path.GetInvalidFileNameChars())
             {
-                name = name.Replace(c, '_');
+                if (trimmed.IndexOf(c) >= 0)
+                {
+                    return "Der Name enthält ungültige Zeichen (\\ / : * ? \" < > |).";
+                }
             }
-            return name.Trim();
+            if (ReservedDeviceNames.Contains(trimmed))
+            {
+                return "'" + trimmed + "' ist ein reservierter Windows-Name.";
+            }
+            return null;
+        }
+
+        public static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "Tresor";
+            string cleaned = name.Trim();
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                cleaned = cleaned.Replace(c, '_');
+            }
+            cleaned = cleaned.Trim().TrimEnd('.');
+            if (string.IsNullOrEmpty(cleaned) || ReservedDeviceNames.Contains(cleaned))
+            {
+                cleaned = "Tresor_" + cleaned;
+            }
+            return cleaned;
         }
 
         private static string ExtractValue(string line)
