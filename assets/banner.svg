@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 185" width="880" height="185" role="img" aria-label="TresorManager — Encrypted Windows folders with one-click shortcuts">
+  <defs>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#161b22"/>
+      <stop offset="100%" stop-color="#0d1117"/>
+    </linearGradient>
+    <linearGradient id="topBarBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#0b0f14"/>
+    </linearGradient>
+    <radialGradient id="titleGlow" cx="50%" cy="62%" r="48%">
+      <stop offset="0%" stop-color="#3fb950" stop-opacity="0.12"/>
+      <stop offset="45%" stop-color="#58a6ff" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#0d1117" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="cardClip">
+      <rect x="1" y="1" width="878" height="183" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <rect x="1" y="1" width="878" height="183" fill="url(#cardBg)"/>
+    <rect x="1" y="42" width="878" height="142" fill="url(#titleGlow)"/>
+
+    <!-- Window top bar -->
+    <rect x="1" y="1" width="878" height="41" fill="url(#topBarBg)"/>
+    <line x1="1" y1="42" x2="879" y2="42" stroke="#21262d" stroke-width="1"/>
+
+    <!-- Window controls -->
+    <circle cx="22" cy="22" r="4.5" fill="#30363d"/>
+    <circle cx="37" cy="22" r="4.5" fill="#30363d"/>
+    <circle cx="52" cy="22" r="4.5" fill="#30363d"/>
+
+    <!-- Active vault pill -->
+    <path d="M 72 42 L 72 14 Q 72 8 78 8 L 302 8 Q 308 8 308 14 L 308 42 Z" fill="#161b22"/>
+    <path d="M 72 42 L 72 14 Q 72 8 78 8 L 302 8 Q 308 8 308 14 L 308 42" fill="none" stroke="#30363d" stroke-width="1"/>
+    <line x1="79" y1="8.5" x2="301" y2="8.5" stroke="#3fb950" stroke-width="1.5" stroke-opacity="0.85"/>
+    <text x="86" y="29" fill="#f0f6fc" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="500">🔒 Documents.vault · Locked</text>
+
+    <!-- Secondary vault pill -->
+    <rect x="316" y="10" width="248" height="28" rx="7" fill="#161b22" fill-opacity="0.35"/>
+    <text x="330" y="28.5" fill="#8b949e" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400">🔓 Photos.vault · Explorer Open</text>
+
+    <!-- Crypto indicator pill -->
+    <rect x="572" y="10" width="286" height="28" rx="7" fill="#161b22" fill-opacity="0.22"/>
+    <text x="586" y="28.5" fill="#6e7681" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400">AES-256-CBC · HMAC-SHA256 · DPAPI</text>
+
+    <!-- Hero title & subtitle -->
+    <text x="440" y="110" text-anchor="middle" fill="#f0f6fc" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.8">TresorManager</text>
+    <text x="440" y="142" text-anchor="middle" fill="#8b949e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" letter-spacing="0.1">AES-256 encrypted Windows folders · Auto-lock on Explorer close · Zero dependencies</text>
+  </g>
+
+  <rect x="1" y="1" width="878" height="183" rx="14" fill="none" stroke="#30363d" stroke-width="1"/>
+</svg>
