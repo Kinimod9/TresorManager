@@ -3,7 +3,7 @@
 <img src="./assets/banner.svg" alt="TresorManager — AES-256 encrypted Windows folders" width="100%">
 
 <p>
-  <a href="https://github.com/Kinimod9/TresorManager/releases/latest"><img src="./assets/badge-release.svg" alt="Release v1.0.0" width="74" height="26"></a>&nbsp;&nbsp;<img src="./assets/badge-crypto.svg" alt="AES-256 + HMAC" width="132" height="26">&nbsp;&nbsp;<a href="LICENSE"><img src="./assets/badge-license.svg" alt="MIT License" width="107" height="26"></a>
+  <a href="https://github.com/Kinimod9/TresorManager/releases/latest"><img src="./assets/badge-release.svg" alt="Release v1.0.0" width="74" height="26"></a>&nbsp;&nbsp;<img src="./assets/badge-crypto.svg" alt="AES-256 + HMAC" width="142" height="26">&nbsp;&nbsp;<a href="LICENSE"><img src="./assets/badge-license.svg" alt="MIT License" width="107" height="26"></a>
 </p>
 
 <p>
@@ -43,9 +43,11 @@ Each `.vault` container uses an authenticated Encrypt-then-MAC binary layout:
 Standalone Windows 10/11 executable — pure C# / .NET Framework 4.8, no administrator rights or external dependencies required.
 
 ### Option A: Run Standalone Executable
+*(Note: The desktop UI is currently in German.)*
+
 1. Download and launch [`TresorManager.exe`](https://github.com/Kinimod9/TresorManager/releases/latest/download/TresorManager.exe) (or [`TresorManager-Windows-x64.zip`](https://github.com/Kinimod9/TresorManager/releases/latest/download/TresorManager-Windows-x64.zip)).
 2. On first run, it initializes the hidden core directory at `%USERPROFILE%\.tresor-core`.
-3. Click **+ Neuer Tresor**, choose a name and password, and optionally place a shortcut (`<Name>.lnk`).
+3. Click **+ Neuer Tresor** *(New Vault)*, choose a name and password, and optionally place a shortcut (`<Name>.lnk`).
 4. Double-click the shortcut anytime to unlock and open your folder in Windows Explorer — closing Explorer locks and re-encrypts it automatically.
 
 ### Option B: Build from Source
@@ -70,6 +72,7 @@ Because `TresorManager.exe` is an independent open-source release without a comm
 TresorManager/
 ├── .github/workflows/
 │   └── build.yml             # GitHub Actions CI workflow (builds dist/TresorManager.exe)
+├── assets/                   # README SVG banner, badges & download button
 ├── src/
 │   ├── AssemblyInfo.cs       # Assembly & PE version metadata
 │   ├── Program.cs            # Entry point (single-instance GUI & --vault "<Name>" tray watcher)
@@ -87,4 +90,4 @@ TresorManager/
 
 ## License
 
-Distributed under the [MIT License](LICENSE).
+Licensed under the [MIT License](LICENSE).

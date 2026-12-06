@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 185" width="880" height="185" role="img" aria-label="TresorManager — Encrypted Windows folders with one-click shortcuts">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 185" width="880" height="185" role="img" aria-label="TresorManager — Encrypted Windows folders with auto-lock on Explorer close">
   <defs>
     <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#161b22"/>
@@ -22,32 +22,36 @@
     <rect x="1" y="1" width="878" height="183" fill="url(#cardBg)"/>
     <rect x="1" y="42" width="878" height="142" fill="url(#titleGlow)"/>
 
-    <!-- Window top bar -->
+    <!-- Vault status top bar (no macOS dots, no browser tabs) -->
     <rect x="1" y="1" width="878" height="41" fill="url(#topBarBg)"/>
     <line x1="1" y1="42" x2="879" y2="42" stroke="#21262d" stroke-width="1"/>
 
-    <!-- Window controls -->
-    <circle cx="22" cy="22" r="4.5" fill="#30363d"/>
-    <circle cx="37" cy="22" r="4.5" fill="#30363d"/>
-    <circle cx="52" cy="22" r="4.5" fill="#30363d"/>
+    <!-- Left: crisp vector padlock icon + vault core label -->
+    <g transform="translate(20, 14)" fill="none" stroke="#3fb950" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="7" width="10" height="7" rx="1.5"/>
+      <path d="M4.5 7V4.5a2.5 2.5 0 0 1 5 0V7"/>
+    </g>
+    <text x="42" y="26.5" fill="#e6edf3" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="500">.tresor-core</text>
 
-    <!-- Active vault pill -->
-    <path d="M 72 42 L 72 14 Q 72 8 78 8 L 302 8 Q 308 8 308 14 L 308 42 Z" fill="#161b22"/>
-    <path d="M 72 42 L 72 14 Q 72 8 78 8 L 302 8 Q 308 8 308 14 L 308 42" fill="none" stroke="#30363d" stroke-width="1"/>
-    <line x1="79" y1="8.5" x2="301" y2="8.5" stroke="#3fb950" stroke-width="1.5" stroke-opacity="0.85"/>
-    <text x="86" y="29" fill="#f0f6fc" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="500">🔒 Documents.vault · Locked</text>
+    <!-- Center/left flat status chips -->
+    <rect x="150" y="10" width="118" height="23" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <circle cx="163" cy="21.5" r="3" fill="#3fb950"/>
+    <text x="173" y="25.5" fill="#e6edf3" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="500">Vault Locked</text>
 
-    <!-- Secondary vault pill -->
-    <rect x="316" y="10" width="248" height="28" rx="7" fill="#161b22" fill-opacity="0.35"/>
-    <text x="330" y="28.5" fill="#8b949e" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400">🔓 Photos.vault · Explorer Open</text>
+    <rect x="276" y="10" width="212" height="23" rx="6" fill="#161b22" fill-opacity="0.5" stroke="#21262d" stroke-width="1"/>
+    <text x="288" y="25.5" fill="#8b949e" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">AES-256-CBC · HMAC · DPAPI</text>
 
-    <!-- Crypto indicator pill -->
-    <rect x="572" y="10" width="286" height="28" rx="7" fill="#161b22" fill-opacity="0.22"/>
-    <text x="586" y="28.5" fill="#6e7681" font-family="'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400">AES-256-CBC · HMAC-SHA256 · DPAPI</text>
+    <!-- Right: subtle Windows caption controls (minimize, maximize, close) -->
+    <g stroke="#484f58" stroke-width="1.2" stroke-linecap="round" fill="none">
+      <line x1="794" y1="22" x2="804" y2="22"/>
+      <rect x="820" y="17.5" width="9" height="9" rx="1"/>
+      <line x1="846" y1="17.5" x2="855" y2="26.5"/>
+      <line x1="855" y1="17.5" x2="846" y2="26.5"/>
+    </g>
 
     <!-- Hero title & subtitle -->
     <text x="440" y="110" text-anchor="middle" fill="#f0f6fc" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.8">TresorManager</text>
-    <text x="440" y="142" text-anchor="middle" fill="#8b949e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" letter-spacing="0.1">AES-256 encrypted Windows folders · Auto-lock on Explorer close · Zero dependencies</text>
+    <text x="440" y="142" text-anchor="middle" fill="#8b949e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="400" letter-spacing="0.1">AES-256 encrypted Windows folders · Auto-lock on Explorer close</text>
   </g>
 
   <rect x="1" y="1" width="878" height="183" rx="14" fill="none" stroke="#30363d" stroke-width="1"/>
