@@ -17,3 +17,6 @@ work/
 .vs/
 .vscode/
 .idea/
+
+# Self-test build output
+test-bin/
