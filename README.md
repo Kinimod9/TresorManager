@@ -3,11 +3,11 @@
 <img src="./assets/banner.svg" alt="TresorManager — AES-256 encrypted Windows folders" width="100%">
 
 <p>
-  <a href="https://github.com/Kinimod9/TresorManager/releases/latest"><img src="./assets/badge-release.svg" alt="Release v1.0.0" width="74" height="26"></a>&nbsp;&nbsp;<img src="./assets/badge-crypto.svg" alt="AES-256 + HMAC" width="142" height="26">&nbsp;&nbsp;<a href="LICENSE"><img src="./assets/badge-license.svg" alt="MIT License" width="107" height="26"></a>
+  <a href="https://github.com/Kinimod9/TresorManager/releases/latest"><img src="https://img.shields.io/github/v/release/Kinimod9/TresorManager?style=flat-square&label=release&labelColor=161b22&color=1f6feb" alt="Latest release" height="26"></a>&nbsp;&nbsp;<a href="https://github.com/Kinimod9/TresorManager/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Kinimod9/TresorManager/build.yml?branch=main&style=flat-square&label=build&labelColor=161b22" alt="Build status" height="26"></a>&nbsp;&nbsp;<img src="./assets/badge-crypto.svg" alt="AES-256 + HMAC" width="142" height="26">&nbsp;&nbsp;<a href="LICENSE"><img src="./assets/badge-license.svg" alt="MIT License" width="107" height="26"></a>
 </p>
 
 <p>
-  <a href="https://github.com/Kinimod9/TresorManager/releases/latest/download/TresorManager.exe"><img src="./assets/btn-download.svg" alt="Download v1.0.0 (.exe)" width="214" height="38"></a><br>
+  <a href="https://github.com/Kinimod9/TresorManager/releases/latest/download/TresorManager.exe"><img src="./assets/btn-download.svg" alt="Download latest (.exe)" width="214" height="38"></a><br>
   <sub><a href="https://github.com/Kinimod9/TresorManager/releases/latest/download/TresorManager-Windows-x64.zip">Portable (.zip)</a> · <a href="#quick-start">Quick Start</a> · <a href="https://github.com/Kinimod9/TresorManager/releases">All Releases</a> · <a href="https://github.com/Kinimod9/TresorManager/actions/workflows/build.yml">Build Status</a></sub>
 </p>
 
@@ -15,28 +15,26 @@
 
 ## Key Features
 
-| Feature | Details |
-| :--- | :--- |
-| **Streaming AES-256 + HMAC (`K9VT1`)** | Derives independent 256-bit encryption and MAC keys via PBKDF2-HMAC-SHA256 (`300,000` iterations, random 16 B salt & IV). Streams in 64 KB chunks with constant-time HMAC verification, atomic `File.Replace`, and Zip-Slip protection. |
-| **Hidden Core & Privacy Hardening** | Stores `.vault` containers in `%USERPROFILE%\.tresor-core` (`Hidden \| NotContentIndexed` to block Windows Search). Zero-fills decrypted temp files on lock and clears Windows `Recent` & Office MRU traces. |
-| **One-Click Shortcuts Anywhere** | Creates native Windows `.lnk` shortcuts (`IShellLinkW`) with custom padlock icons anywhere on Desktop, Documents, or custom folders via `--vault "<Name>"`. |
-| **Auto-Lock Triggers** | Automatically re-encrypts and locks open vaults on Explorer close, `Win+L`, Standby/Sleep, configurable inactivity timeout, or Windows shutdown, with System Tray status. |
-| **DPAPI RAM Protection** | Session passwords of unlocked vaults are kept encrypted in memory via Windows DPAPI (`ProtectedData`, `CurrentUser`) rather than plaintext strings. |
-| **Drag & Drop + Folder Conversion** | Drag any folder onto the window to encrypt it (optional move of original to Recycle Bin) or drop an existing `.vault` file to import it. |
-| **Automatic Viewer Release** | Uses the Windows Restart Manager API (`rstrtmgr.dll`) to gracefully close viewers (Photos, VLC, Paint, Media Player) holding open handles inside a vault when locking. |
-| **Backup, Import & High-DPI UI** | Export/import encrypted `.vault` backups, sortable High-DPI vault list (`SetProcessDPIAware`), keyboard shortcuts (`Enter`, `F2`, `Delete`, `Ctrl+N`, `F5`), Caps Lock warning, and password strength meter. |
+- **Encrypted vaults:** each folder is stored as one `.vault` file with AES-256 and an HMAC check, so a wrong password or a changed file is detected before anything is decrypted ([format below](#cryptographic-format-k9vt1)).
+- **One-click shortcuts:** a padlock shortcut on the Desktop or anywhere else unlocks the vault and opens it in Explorer.
+- **Auto-lock:** vaults lock again when you close the Explorer window, press `Win+L`, put the PC to sleep, shut down, or after an idle timeout.
+- **Fewer traces:** vaults live in a hidden folder that Windows Search skips; decrypted temp files are zero-filled and Windows "Recent" / Office MRU entries are cleared on lock ([limits](#security-notes--limitations)).
+- **Password kept encrypted in memory:** the session password of an open vault is protected with Windows DPAPI.
+- **Drag & drop:** drop a folder onto the window to turn it into a vault, or drop a `.vault` file to import it.
+- **Releases open files on lock:** viewers like Photos or VLC that still hold a file inside the vault are closed via the Windows Restart Manager.
+- **Backup & import, keyboard shortcuts, password strength meter and Caps Lock warning.**
 
 ## Cryptographic Format (`K9VT1`)
 
 Each `.vault` container uses an authenticated Encrypt-then-MAC binary layout:
 
-| Offset | Size | Field | Description |
+| Offset | Bytes | Field | Description |
 | :--- | :--- | :--- | :--- |
-| `0` | `5 B` | `Magic` | ASCII header `K9VT1` |
-| `5` | `16 B` | `Salt` | Cryptographically random 128-bit PBKDF2 salt |
-| `21` | `16 B` | `IV` | Cryptographically random 128-bit AES initialization vector |
-| `37` | `N B` | `Ciphertext` | `AES-256-CBC` (PKCS#7) encrypted ZIP payload of the folder contents |
-| `37 + N` | `32 B` | `HMAC` | `HMAC-SHA256(macKey, Magic \|\| Salt \|\| IV \|\| Ciphertext)` verified in constant time before decryption |
+| `0` | `5` | `Magic` | ASCII header `K9VT1` |
+| `5` | `16` | `Salt` | Cryptographically random 128-bit PBKDF2 salt |
+| `21` | `16` | `IV` | Cryptographically random 128-bit AES initialization vector |
+| `37` | `N` | `Ciphertext` | `AES-256-CBC` (PKCS#7) encrypted ZIP payload of the folder contents |
+| `37 + N` | `32` | `HMAC` | `HMAC-SHA256(macKey, Magic \|\| Salt \|\| IV \|\| Ciphertext)` verified in constant time before decryption |
 
 ## Security Notes & Limitations
 
