@@ -1,5 +1,6 @@
 param(
-    [switch]$Run
+    [switch]$Run,
+    [switch]$SkipTests
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +50,45 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "==> Successfully built: $outExe ($((Get-Item $outExe).Length) bytes)" -ForegroundColor Green
+
+if (-not $SkipTests) {
+    # Self-test of the vault format (tests\*.cs), compiled together with the app sources.
+    $testDir = Join-Path $root "test-bin"
+    if (-not (Test-Path $testDir)) {
+        New-Item -ItemType Directory -Path $testDir | Out-Null
+    }
+    $testExe = Join-Path $testDir "TresorManager.Tests.exe"
+    $testSources = Get-ChildItem -Path (Join-Path $root "tests") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName }
+
+    $testArgs = @(
+        "/nologo",
+        "/target:exe",
+        "/main:TresorManager.Tests.TestRunner",
+        "/out:$testExe",
+        "/r:System.Windows.Forms.dll",
+        "/r:System.Drawing.dll",
+        "/r:System.IO.Compression.dll",
+        "/r:System.IO.Compression.FileSystem.dll",
+        "/r:System.Security.dll",
+        "/r:Microsoft.VisualBasic.dll",
+        "/r:Microsoft.CSharp.dll"
+    )
+    $testArgs += $sources
+    $testArgs += $testSources
+
+    Write-Host "==> Compiling self-test..." -ForegroundColor Cyan
+    & $csc @testArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Self-test compilation failed with exit code $LASTEXITCODE"
+    }
+
+    Write-Host "==> Running self-test..." -ForegroundColor Cyan
+    & $testExe
+    if ($LASTEXITCODE -ne 0) {
+        throw "Self-test failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "==> Self-test passed" -ForegroundColor Green
+}
 
 if ($Run) {
     Start-Process -FilePath $outExe
