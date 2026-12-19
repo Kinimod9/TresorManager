@@ -13,6 +13,10 @@
 
 </div>
 
+<p align="center">
+  <img src="./assets/screenshot-main.png" alt="TresorManager main window (German UI)" width="760">
+</p>
+
 ## Key Features
 
 - **Encrypted vaults:** each folder is stored as one `.vault` file with AES-256 and an HMAC check, so a wrong password or a changed file is detected before anything is decrypted ([format below](#cryptographic-format-k9vt1)).
