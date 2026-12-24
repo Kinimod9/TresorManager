@@ -116,6 +116,10 @@ TresorManager/
 └── LICENSE                   # MIT License
 ```
 
+## About
+
+Built by [Kinimod9](https://github.com/Kinimod9) with the help of **Claude** (Anthropic) and **Gemini Code Assist** (Google).
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
